@@ -74,9 +74,14 @@ in `docs/canon/` or `docs/WORKING-TOGETHER.md` in rba-command-center. Nothing
 that both Claudes need stays in one person's Claude memory.
 
 We both push directly to main. Every push to main deploys live on
-Netlify, and each deploy costs credits, so push when a change is
-finished and tested, not after every small edit. Commit locally as
-often as you like; commits are free.
+Netlify, and each deploy costs credits, so deploys are batched: commit
+locally as each change is finished (commits are free), but do not push
+until Matt or Pete says to ("ship it", "push", "deploy") or the work
+session is wrapping up. One push per session is the goal. A finished
+feature is not by itself a reason to push. The one exception is an
+urgent fix for something broken on the live site: push that right away
+and say so. If commits are waiting, end your reply by saying how many
+are unpushed.
 
 Before making any changes:
 1. Run `git fetch` and `git status`.
