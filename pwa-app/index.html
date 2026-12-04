@@ -3426,6 +3426,22 @@
               });
             }
           });
+          // Typed-in unit extras ("PINE 5/8 X 6 X 12 JAMB MATERIAL") get a sticker
+          // per piece too, with the unit's stain — the same as an extra board —
+          // so the prefinish crew knows what color they take.
+          if (!filter || filter.other) {
+            units.filter(u => !isStormDoor(u)).forEach(u => (u.manualMaterials || []).filter(m => m.description).forEach(m => {
+              for (let n = 0; n < (m.qty || 1); n++) {
+                labels.push({
+                  job: jobName,
+                  unit: (u.label || "Unit") + (u.location ? " — " + u.location : ""),
+                  piece: m.description,
+                  len: "",
+                  stain: u.finish || "",
+                });
+              }
+            }));
+          }
           if (!labels.length) { alert("No cuts to label" + (filter ? " with the current filter." : ".")); return; }
 
           const pdf = new jspdf.jsPDF({ unit: "in", format: "letter" });
@@ -6971,7 +6987,17 @@
                           )}
                           {(unit.manualMaterials || []).map((mm, mi) => (
                             <div key={mi} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6, background: "#fafbfa", borderRadius: 6, padding: "6px 8px", border: "1px solid #E8E8E8" }}>
-                              <span style={{ flex: 1, fontSize: 12, fontWeight: 600, color: "#333" }}>{mm.description || "—"}</span>
+                              <input value={mm.description || ""} aria-label="Extra material" onChange={e => {
+                                  const updated = [...(unit.manualMaterials || [])];
+                                  updated[mi] = { ...mm, description: e.target.value };
+                                  updateUnit(idx, "manualMaterials", updated);
+                                }} onBlur={e => {
+                                  // Tidy on leaving the field; an emptied line is removed
+                                  const desc = e.target.value.trim();
+                                  if (desc === (mm.description || "")) return;
+                                  const list = unit.manualMaterials || [];
+                                  updateUnit(idx, "manualMaterials", desc ? list.map((m, i) => i === mi ? { ...m, description: desc } : m) : list.filter((_, i) => i !== mi));
+                                }} style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, color: "#333", border: "1px solid transparent", borderBottom: "1px dashed #CCC", background: "transparent", padding: "4px 2px", outline: "none" }} />
                               <QtyStepper value={mm.qty || 1} onChange={v => {
                                   const updated = [...(unit.manualMaterials || [])];
                                   updated[mi] = { ...mm, qty: v };
