@@ -2188,8 +2188,8 @@
     // The precutter's "Importer" layout (his Window Trim Calculator workbook):
     // per material a block of N job / M material / K kerf / LT, RT end trims,
     // "S" rows of stock lengths, then "P" rows of piece length, qty, label.
-    // CSV for now, one block per material; file type and material names are
-    // still being confirmed with him.
+    // He asked for Excel (2026-12-08): buildPrecutSheets returns one sheet per
+    // material, [{ name, rows }], and buildPrecutXlsx writes the workbook.
     // The vendor's SKU for a casing profile, per his order form (RBA Order form
     // 11-17-26): RBA-<profile>-<width>-<species>, e.g. RBA-C118-2.5-OA. Built
     // only from the code our own profile names already carry; anything else
@@ -2205,7 +2205,7 @@
       if (profile === '2-1/2" Ranch') return "RBA-RANCH-2.5-" + sp;
       return null;
     }
-    function buildPrecutCsv(units, job, catalog) {
+    function buildPrecutSheets(units, job, catalog) {
       const parts = precutParts(job);
       const groups = {};
       units.forEach(unit => {
@@ -2228,16 +2228,46 @@
           p.qty += m.qty;
         });
       });
-      const cell = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-      const rows = [];
-      Object.values(groups).sort((a, b) => a.material.localeCompare(b.material)).forEach(g => {
+      return Object.values(groups).sort((a, b) => a.material.localeCompare(b.material)).map(g => {
+        const rows = [];
         rows.push(["N", job.customerName || "Job"], ["M", g.material], ["K", 0.125], ["LT", 1], ["RT", 1]);
         rows.push(["@", "Length", "Quantity", "Label"]);
         [...g.stock].filter(l => l > 0).sort((a, b) => b - a).forEach(l => rows.push(["S", l, 100]));
         rows.push(["@", "Length", "Quantity", "Label"]);
         Object.values(g.pieces).forEach(p => rows.push(["P", p.len, p.qty, p.label]));
+        return { name: g.material, rows };
       });
-      return rows.map(r => r.map(cell).join(",")).join("\r\n");
+    }
+    // A plain .xlsx (one worksheet per material) built with the JSZip already
+    // on the page. Numbers stay numbers; everything else is inline text.
+    async function buildPrecutXlsx(sheets) {
+      const esc = v => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const used = new Set();
+      const names = sheets.map(sh => { // Excel: 31 chars max, none of []:*?/\, unique
+        const base = sh.name.replace(/[\[\]:*?\/\\]/g, " ").replace(/"/g, "in").trim().slice(0, 31) || "Sheet";
+        let n = base, i = 2;
+        while (used.has(n.toLowerCase())) { const suf = " " + i++; n = base.slice(0, 31 - suf.length) + suf; }
+        used.add(n.toLowerCase());
+        return n;
+      });
+      const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+      const zip = new JSZip();
+      const put = (name, xml) => zip.file(name, xml, { createFolders: false }); // parts only, no folder entries
+      put("[Content_Types].xml", head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        + sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("") + "</Types>");
+      put("_rels/.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+      put("xl/workbook.xml", head + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+        + names.map((n, i) => `<sheet name="${esc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("") + "</sheets></workbook>");
+      put("xl/_rels/workbook.xml.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("") + "</Relationships>");
+      sheets.forEach((sh, i) => {
+        const body = sh.rows.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => {
+          const ref = "ABCD"[ci] + (ri + 1);
+          return typeof v === "number" ? `<c r="${ref}"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+        }).join("") + "</row>").join("");
+        put(`xl/worksheets/sheet${i + 1}.xml`, head + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + body + "</sheetData></worksheet>");
+      });
+      return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     }
     const matFilterAllOn = f => !f || MAT_FILTER_DEFS.every(d => f[d.key]);
     const matFilterNames = f => MAT_FILTER_DEFS.filter(d => f && f[d.key]).map(d => d.label).join(", ");
@@ -3317,14 +3347,14 @@
       }, [submitted, jobId]);
 
       // Precutter file: the vendor's "Importer" layout for the parts this job
-      // sends out (see buildPrecutCsv).
-      const handlePrecutFile = () => {
-        const csv = buildPrecutCsv(units, job, catalog);
-        if (!csv) { alert("No completed units have jambs or trim marked for the precutter."); return; }
-        const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      // sends out (see buildPrecutSheets).
+      const handlePrecutFile = async () => {
+        const sheets = buildPrecutSheets(units, job, catalog);
+        if (!sheets.length) { alert("No completed units have jambs or trim marked for the precutter."); return; }
+        const url = URL.createObjectURL(await buildPrecutXlsx(sheets));
         const a = document.createElement("a");
         a.href = url;
-        a.download = pdfFilename().replace(/ Material List/, " Precut").replace(/\.pdf$/, ".csv");
+        a.download = pdfFilename().replace(/ Material List/, " Precut").replace(/\.pdf$/, ".xlsx");
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       };

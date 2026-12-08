@@ -35,13 +35,15 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   jambs and trim to length. Job options has "Trim precut by vendor": None /
   All jambs + trim / Some (tick Jambs, Casing, Aprons, Stops). Stools and
   "Other" always stay in-house. When anything is marked, the report bar shows
-  "Precutter File": a CSV in the layout of the vendor's "Importer" tab (per
+  "Precutter File": an Excel workbook (he asked for Excel), one sheet per
+  material, each in the layout of the vendor's "Importer" tab (per
   material: N job, M material, K 0.125 kerf, LT/RT 1, S stock-length rows,
-  P length / qty / label rows; `buildPrecutCsv`). Casing and aprons use his SKU
+  P length / qty / label rows; `buildPrecutSheets` + `buildPrecutXlsx`, which
+  uses the JSZip already on the page). Casing and aprons use his SKU
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
   RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
-  not on that form and keep our names. Waiting on the vendor for: file type,
-  names for those, preferred layout. The status is sent with
+  not on that form and keep our names. Waiting on the vendor for: names for
+  those, preferred layout. The status is sent with
   the joblist push as `precut` ("none" | "all" | "some") + `precutParts`;
   the joblist stores it in `jobs.trim_precut` / `trim_precut_parts` (its
   migration 0190) and shows a chip on the Prefinish Queue.
