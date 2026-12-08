@@ -2223,10 +2223,10 @@
             : (catalog ? getAvailableLengthsForItem(catalog, m.species, section, item) : [96, 120, 144]);
           lens.forEach(l => g.stock.add(Number(l)));
           // Label (Matt 2026-12-08): first initial + last name, the stain when
-          // the unit is being finished, and the unit number. Jambs are ripped
-          // to width, so theirs also carries the width.
+          // the unit is being finished, then the unit number and room. No rip
+          // width: MTTM only cuts to length for now, we rip the jambs.
           const stain = unit.finishType !== "No Prefinish" && unit.finish && !["No Prefinish", "Multiple"].includes(unit.finish) ? unit.finish : "";
-          const label = [who, stain, unit.label, isJamb && m.width ? toFraction(m.width) + '" wide' : ""].filter(Boolean).join(" - ");
+          const label = [who, stain, [unit.label, unit.location].filter(Boolean).join(" ")].filter(Boolean).join(" - ");
           const len = Math.round(m.length * 1000) / 1000;
           const key = len + "|" + label;
           const p = g.pieces[key] || (g.pieces[key] = { len, label, qty: 0 });
@@ -2274,17 +2274,24 @@
       });
       return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     }
-    // Download a job's precutter workbook. False when nothing is marked for him.
-    async function downloadPrecutFile(units, job, catalog) {
+    // A job's precutter workbook as a File; null when nothing is marked for him.
+    async function makePrecutFile(units, job, catalog) {
       const sheets = buildPrecutSheets(units, job, catalog);
-      if (!sheets.length) return false;
-      const url = URL.createObjectURL(await buildPrecutXlsx(sheets));
+      if (!sheets.length) return null;
+      const name = `${(job.customerName || "").split(" ").pop() || "Job"} Precut${job.poNumber ? ` (${job.poNumber})` : ""}.xlsx`;
+      return new File([await buildPrecutXlsx(sheets)], name, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    }
+    function saveFile(file) {
+      const url = URL.createObjectURL(file);
       const a = document.createElement("a");
-      a.href = url;
-      a.download = `${(job.customerName || "").split(" ").pop() || "Job"} Precut${job.poNumber ? ` (${job.poNumber})` : ""}.xlsx`;
+      a.href = url; a.download = file.name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      return true;
+    }
+    async function downloadPrecutFile(units, job, catalog) {
+      const file = await makePrecutFile(units, job, catalog);
+      if (file) saveFile(file);
+      return !!file;
     }
     const matFilterAllOn = f => !f || MAT_FILTER_DEFS.every(d => f[d.key]);
     const matFilterNames = f => MAT_FILTER_DEFS.filter(d => f && f[d.key]).map(d => d.label).join(", ");
@@ -4355,6 +4362,7 @@
       const [recalculating, setRecalculating] = useState(false);
       const [savedTab, setSavedTab] = useState("quick"); // "quick" or "edit"
       const [savedSearch, setSavedSearch] = useState("");
+      const [mttmSearch, setMttmSearch] = useState("");
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
       const [savedSort, setSavedSort] = useState("newest"); // "newest", "oldest", "last_name", "status"
       const [savedTechFilter, setSavedTechFilter] = useState(""); // filter by tech measurer
@@ -5070,38 +5078,75 @@
       }
 
       // ─── AVAILABLE LUMBER ───
-      // Send Jobs to MTTM — submitted jobs with jambs/trim marked for the
-      // outside precutter. Download each job's Excel file, send it to him, tick
-      // it sent (mttmSentAt on the saved job, so every device sees it).
+      // Send Jobs to MTTM (the outside precutter). A queue: every submitted
+      // job can be added; "To send" is what MTTM is cutting and hasn't been
+      // sent; "Sent" has mttmSentAt on the saved job, so every device sees it.
+      // Sending is by hand through our own email: "Email all" hands every
+      // To-send workbook to the share sheet (the same way Email works on a
+      // material list), with a download + blank email as the fallback.
       if (view === "mttm") {
-        const rows = savedJobs.filter(s => s.submitted && precutParts(s.job || {}).length > 0)
+        const forMttm = s => precutParts(s.job || {}).length > 0;
+        const submittedJobs = savedJobs.filter(s => s.submitted)
           .sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
+        const toSend = submittedJobs.filter(s => forMttm(s) && !s.mttmSentAt);
+        const sent = submittedJobs.filter(s => forMttm(s) && s.mttmSentAt);
+        const q = mttmSearch.toLowerCase().trim();
+        const others = submittedJobs.filter(s => !forMttm(s)).filter(s => !q
+          || (s.job.customerName || "").toLowerCase().includes(q)
+          || (s.job.poNumber || "").toLowerCase().includes(q)
+          || (s.job.address || "").toLowerCase().includes(q));
+        // Change who cuts a submitted job from here, and tell the joblist
+        // (a push with no PDF only updates the status).
+        const setPrecut = (s, precut) => {
+          const job = { ...s.job, precut };
+          updateJobMeta(s, { job, mttmSentAt: null });
+          if (job.poNumber) pushPdfToJoblist({ jobId: s.id, customerName: job.customerName || "", poNumber: job.poNumber, savedAt: s.savedAt || new Date().toISOString(), ...precutStatus(job) });
+        };
+        const fileFor = s => makePrecutFile(s.units || [], mergedJobDefaults(s.job || {}), catalog);
+        const markSent = list => { const at = new Date().toISOString(); list.forEach(s => updateJobMeta(s, { mttmSentAt: at })); };
+        const emailAll = async () => {
+          const pairs = (await Promise.all(toSend.map(async s => [s, await fileFor(s)]))).filter(p => p[1]);
+          if (!pairs.length) { alert("None of the jobs waiting have completed units with jambs or trim for MTTM."); return; }
+          const files = pairs.map(p => p[1]);
+          const subject = `Precut jobs for MTTM (${files.length}): ` + pairs.map(p => (p[0].job.customerName || "").split(" ").pop()).join(", ");
+          let shared = false;
+          if (navigator.share && navigator.canShare && navigator.canShare({ files })) {
+            try { await navigator.share({ title: subject, text: subject, files }); shared = true; }
+            catch (err) { if (err.name === "AbortError") return; }
+          }
+          if (!shared) {
+            files.forEach(saveFile);
+            const body = "Attach the " + files.length + " precut file(s) that just downloaded:\n\n" + files.map(f => f.name).join("\n");
+            setTimeout(() => { window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`; }, 800);
+          }
+          setTimeout(() => { if (window.confirm(`Mark ${pairs.length} job(s) as sent?`)) markSent(pairs.map(p => p[0])); }, shared ? 300 : 2500);
+        };
         const btn = { padding: "9px 14px", borderRadius: 6, fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
-        const section = (title, list, empty) => (
-          <div style={{ marginBottom: 26 }}>
-            <div style={{ fontSize: 12, fontWeight: 800, color: "#888", textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>{title} ({list.length})</div>
-            {list.length === 0 && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>{empty}</div>}
-            {list.map(s => {
-              const st = precutStatus(s.job);
-              return (
-                <div key={s.id} style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, padding: "12px 14px", marginBottom: 8, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                  <div style={{ flex: 1, minWidth: 180 }}>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: "#1C1C1C" }}>{s.job.customerName || "Untitled job"}</div>
-                    <div style={{ fontSize: 13, color: "#777" }}>
-                      {[s.job.poNumber && "PO " + s.job.poNumber, st.precut === "all" ? "All jambs + trim" : st.precutParts,
-                        s.mttmSentAt && "Sent " + new Date(s.mttmSentAt).toLocaleDateString()].filter(Boolean).join(" · ")}
-                    </div>
-                  </div>
-                  <button onClick={async () => { if (!(await downloadPrecutFile(s.units || [], mergedJobDefaults(s.job || {}), catalog))) alert("No completed units have jambs or trim marked for MTTM on this job."); }}
-                    style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>Download file</button>
-                  {s.mttmSentAt
-                    ? <button onClick={() => updateJobMeta(s, { mttmSentAt: null })} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#888" }}>Undo sent</button>
-                    : <button onClick={() => updateJobMeta(s, { mttmSentAt: new Date().toISOString() })} style={{ ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" }}>Mark sent</button>}
-                </div>
-              );
-            })}
+        const grey = { ...btn, background: "#fff", border: "1px solid #ccc", color: "#888" };
+        const green = { ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" };
+        const heading = (title, n, right) => (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>{title} ({n})</div>
+            {right}
           </div>
         );
+        const row = (s, buttons) => {
+          const st = precutStatus(s.job);
+          return (
+            <div key={s.id} style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, padding: "12px 14px", marginBottom: 8, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ flex: 1, minWidth: 180 }}>
+                <div style={{ fontSize: 16, fontWeight: 700, color: "#1C1C1C" }}>{s.job.customerName || "Untitled job"}</div>
+                <div style={{ fontSize: 13, color: "#777" }}>
+                  {[s.job.poNumber && "PO " + s.job.poNumber, st.precut === "all" ? "All jambs + trim" : st.precutParts,
+                    s.mttmSentAt && "Sent " + new Date(s.mttmSentAt).toLocaleDateString()].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              {buttons}
+            </div>
+          );
+        };
+        const download = s => <button onClick={async () => { const f = await fileFor(s); if (f) saveFile(f); else alert("No completed units have jambs or trim marked for MTTM on this job."); }}
+          style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>Download file</button>;
         return (
           <div style={{ minHeight: "100vh", background: "#F5F5F4" }}>
             <div style={{ background: "#1C1C1C", padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", position: "sticky", top: 0, zIndex: 5 }}>
@@ -5110,9 +5155,30 @@
               <div style={{ width: 60 }} />
             </div>
             <div style={{ maxWidth: 760, margin: "0 auto", padding: "20px 16px" }}>
-              <div style={{ fontSize: 13, color: "#777", marginBottom: 18 }}>Submitted jobs where MTTM precuts all or part of the trim. Download the Excel file, send it to MTTM, then mark it sent.</div>
-              {section("To send", rows.filter(s => !s.mttmSentAt), "Nothing waiting.")}
-              {section("Sent", rows.filter(s => s.mttmSentAt), "None yet.")}
+              <div style={{ marginBottom: 26 }}>
+                {heading("To send", toSend.length, toSend.length > 0 && <button onClick={emailAll} style={green}>Email all {toSend.length}</button>)}
+                {toSend.length === 0 && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Nothing waiting. Add a job from the list below.</div>}
+                {toSend.map(s => row(s, <React.Fragment>
+                  {download(s)}
+                  <button onClick={() => markSent([s])} style={green}>Mark sent</button>
+                  <button onClick={() => setPrecut(s, "none")} title="We are cutting this one ourselves" style={grey}>Remove</button>
+                </React.Fragment>))}
+              </div>
+              <div style={{ marginBottom: 26 }}>
+                {heading("Sent", sent.length)}
+                {sent.length === 0 && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>None yet.</div>}
+                {sent.map(s => row(s, <React.Fragment>
+                  {download(s)}
+                  <button onClick={() => updateJobMeta(s, { mttmSentAt: null })} style={grey}>Undo sent</button>
+                </React.Fragment>))}
+              </div>
+              <div>
+                {heading("Other submitted jobs", others.length)}
+                <input value={mttmSearch} onChange={e => setMttmSearch(e.target.value)} placeholder="Search name, PO or address"
+                  style={{ width: "100%", boxSizing: "border-box", padding: "11px 12px", border: "1px solid #ccc", borderRadius: 6, fontSize: 15, marginBottom: 10 }} />
+                {others.slice(0, 40).map(s => row(s, <button onClick={() => setPrecut(s, "all")} style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>+ Add to send</button>))}
+                {others.length > 40 && <div style={{ color: "#999", fontSize: 13, padding: "6px 0" }}>Showing the newest 40. Search to find an older job.</div>}
+              </div>
             </div>
           </div>
         );

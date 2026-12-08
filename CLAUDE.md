@@ -37,8 +37,8 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   New jobs default to MTTM (Matt 2026-12-08: "we won't be precutting. just
   them"); jobs made before that have no value and count as Us. Each piece's
   label is first initial + last name, the unit's stain when it is being
-  finished, and the unit number ("M Strop - Colonial Maple (Minwax) - 101");
-  jambs add the rip width. Stools and
+  finished, then the unit number and room ("M Strop - Colonial Maple (Minwax) - 101
+  Living"). No rip width: MTTM cuts to length only for now, we rip jambs. Stools and
   "Other" always stay in-house. When anything is marked, the report bar shows
   "Precutter File": an Excel workbook (he asked for Excel), one sheet per
   material, each in the layout of the vendor's "Importer" tab (per
@@ -49,10 +49,13 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
   those, preferred layout. The home screen's "Send Jobs to MTTM" (MTTM is the
-  precutter) lists submitted jobs marked All or Some: download the file, send
-  it by hand, "Mark sent" (`mttmSentAt` on the saved job; saving or
-  resubmitting the job clears it, so a changed job comes back to "To send").
-  Manual for now; Matt expects to automate the sending later.
+  precutter) is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
+  or resubmitting the job clears it), and every other submitted job with
+  "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF
+  push). "Email all" hands every To-send workbook to the share sheet, the
+  same way Email works on a material list (fallback: download them and open
+  a blank email), then offers to mark them sent. Sent from our own email by
+  hand for now; Matt expects to automate it later.
   The status is sent with
   the joblist push as `precut` ("none" | "all" | "some") + `precutParts`;
   the joblist stores it in `jobs.trim_precut` / `trim_precut_parts` (its
