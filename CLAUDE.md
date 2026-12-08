@@ -32,8 +32,13 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   and corrected by hand. The review screen has a checkbox to keep them
   separate. Anything else stays as separate units.
 - Outside precutter (started 2026-12-08, not final): a vendor may cut our
-  jambs and trim to length. Job options has "Trim precut by vendor": None /
-  All jambs + trim / Some (tick Jambs, Casing, Aprons, Stops). Stools and
+  jambs and trim to length. Job options has "Who precuts the trim?": MTTM (all
+  jambs + trim) / MTTM, part of it (tick Jambs, Casing, Aprons, Stops) / Us.
+  New jobs default to MTTM (Matt 2026-12-08: "we won't be precutting. just
+  them"); jobs made before that have no value and count as Us. Each piece's
+  label is first initial + last name, the unit's stain when it is being
+  finished, and the unit number ("M Strop - Colonial Maple (Minwax) - 101");
+  jambs add the rip width. Stools and
   "Other" always stay in-house. When anything is marked, the report bar shows
   "Precutter File": an Excel workbook (he asked for Excel), one sheet per
   material, each in the layout of the vendor's "Importer" tab (per

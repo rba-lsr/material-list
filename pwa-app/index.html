@@ -2208,6 +2208,8 @@
     function buildPrecutSheets(units, job, catalog) {
       const parts = precutParts(job);
       const groups = {};
+      const nameBits = (job.customerName || "").trim().split(/\s+/).filter(Boolean);
+      const who = nameBits.length > 1 ? nameBits[0][0].toUpperCase() + " " + nameBits[nameBits.length - 1] : (nameBits[0] || "");
       units.forEach(unit => {
         if (isStormDoor(unit) || !isUnitComplete(unit)) return;
         calcMaterials(unit, catalog).forEach(m => {
@@ -2220,8 +2222,11 @@
           const lens = (m.stockLengths && m.stockLengths.length) ? m.stockLengths
             : (catalog ? getAvailableLengthsForItem(catalog, m.species, section, item) : [96, 120, 144]);
           lens.forEach(l => g.stock.add(Number(l)));
-          // Jambs are ripped to width, so the label carries it.
-          const label = [unit.label, unit.location, isJamb && m.width ? toFraction(m.width) + '" wide' : ""].filter(Boolean).join(" ");
+          // Label (Matt 2026-12-08): first initial + last name, the stain when
+          // the unit is being finished, and the unit number. Jambs are ripped
+          // to width, so theirs also carries the width.
+          const stain = unit.finishType !== "No Prefinish" && unit.finish && !["No Prefinish", "Multiple"].includes(unit.finish) ? unit.finish : "";
+          const label = [who, stain, unit.label, isJamb && m.width ? toFraction(m.width) + '" wide' : ""].filter(Boolean).join(" - ");
           const len = Math.round(m.length * 1000) / 1000;
           const key = len + "|" + label;
           const p = g.pieces[key] || (g.pieces[key] = { len, label, qty: 0 });
@@ -4815,7 +4820,7 @@
         markCleanRef.current = true;
         setSameTrim(true);
         setJobId(Date.now().toString() + "-" + Math.random().toString(36).slice(2, 8));
-        setJob({ customerName: "", address: "", poNumber: "", techMeasurer: "", date: new Date().toISOString().split("T")[0], prefinishNotes: "", pfWindowsNeeded: false, pfWindowsList: "", extraMaterials: [], extraBoards: [], bayMaterials: [], customTrimMode: false, optimizePerUnit: true, showFinishOnChecklist: false });
+        setJob({ customerName: "", address: "", poNumber: "", techMeasurer: "", date: new Date().toISOString().split("T")[0], prefinishNotes: "", pfWindowsNeeded: false, pfWindowsList: "", extraMaterials: [], extraBoards: [], bayMaterials: [], customTrimMode: false, optimizePerUnit: true, showFinishOnChecklist: false, precut: "all" });
         setUnits([emptyUnit(1)]);
         // Jamb depth is measured per job — don't carry it into a new job
         setGlobalTrim(prev => ({ ...prev, jambDepthWhole: "", jambDepthFrac: 0 }));
@@ -5105,7 +5110,7 @@
               <div style={{ width: 60 }} />
             </div>
             <div style={{ maxWidth: 760, margin: "0 auto", padding: "20px 16px" }}>
-              <div style={{ fontSize: 13, color: "#777", marginBottom: 18 }}>Submitted jobs with "Trim precut by vendor" set to All or Some. Download the Excel file, send it to MTTM, then mark it sent.</div>
+              <div style={{ fontSize: 13, color: "#777", marginBottom: 18 }}>Submitted jobs where MTTM precuts all or part of the trim. Download the Excel file, send it to MTTM, then mark it sent.</div>
               {section("To send", rows.filter(s => !s.mttmSentAt), "Nothing waiting.")}
               {section("Sent", rows.filter(s => s.mttmSentAt), "None yet.")}
             </div>
@@ -7373,9 +7378,9 @@
 
               {/* Outside precutter — travels to the joblist with the list */}
               <div style={{ marginTop: 14 }}>
-                <div style={{ fontSize: 16, fontWeight: 600, color: "#333", marginBottom: 8 }}>Trim precut by vendor</div>
+                <div style={{ fontSize: 16, fontWeight: 600, color: "#333", marginBottom: 8 }}>Who precuts the trim?</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  {[["none", "None"], ["all", "All jambs + trim"], ["some", "Some"]].map(([v, label]) => {
+                  {[["all", "MTTM"], ["some", "MTTM, part of it"], ["none", "Us"]].map(([v, label]) => {
                     const on = (job.precut || "none") === v;
                     return (
                       <button key={v} onClick={() => updateJob("precut", v)} style={{
