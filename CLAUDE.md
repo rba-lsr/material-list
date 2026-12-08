@@ -43,7 +43,12 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
   RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
-  those, preferred layout. The status is sent with
+  those, preferred layout. The home screen's "Send Jobs to MTTM" (MTTM is the
+  precutter) lists submitted jobs marked All or Some: download the file, send
+  it by hand, "Mark sent" (`mttmSentAt` on the saved job; saving or
+  resubmitting the job clears it, so a changed job comes back to "To send").
+  Manual for now; Matt expects to automate the sending later.
+  The status is sent with
   the joblist push as `precut` ("none" | "all" | "some") + `precutParts`;
   the joblist stores it in `jobs.trim_precut` / `trim_precut_parts` (its
   migration 0190) and shows a chip on the Prefinish Queue.
