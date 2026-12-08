@@ -37,11 +37,14 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   "Other" always stay in-house. When anything is marked, the report bar shows
   "Precutter File": a CSV in the layout of the vendor's "Importer" tab (per
   material: N job, M material, K 0.125 kerf, LT/RT 1, S stock-length rows,
-  P length / qty / label rows; `buildPrecutCsv`). Waiting on the vendor for:
-  file type, his material names, preferred layout. The status is sent with
+  P length / qty / label rows; `buildPrecutCsv`). Casing and aprons use his SKU
+  names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
+  RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
+  not on that form and keep our names. Waiting on the vendor for: file type,
+  names for those, preferred layout. The status is sent with
   the joblist push as `precut` ("none" | "all" | "some") + `precutParts`;
-  the joblist does not store or show it yet (needs a column and a chip on the
-  Prefinish Queue).
+  the joblist stores it in `jobs.trim_precut` / `trim_precut_parts` (its
+  migration 0190) and shows a chip on the Prefinish Queue.
 - Netlify site `rba-material-list` → https://rbamateriallist.com, deploys every
   push to `main`. The root `netlify.toml` sets `base = "pwa-app"` so Netlify
   reads `pwa-app/netlify.toml` (publish `.`, functions). **Keep it.** On

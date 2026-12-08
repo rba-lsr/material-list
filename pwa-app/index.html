@@ -2190,6 +2190,21 @@
     // "S" rows of stock lengths, then "P" rows of piece length, qty, label.
     // CSV for now, one block per material; file type and material names are
     // still being confirmed with him.
+    // The vendor's SKU for a casing profile, per his order form (RBA Order form
+    // 11-17-26): RBA-<profile>-<width>-<species>, e.g. RBA-C118-2.5-OA. Built
+    // only from the code our own profile names already carry; anything else
+    // (jamb stock, stops, H115, 2-1/4" Ranch) returns null and keeps our name
+    // until he confirms what he calls it.
+    const PRECUT_SPECIES = { Oak: "OA", Basswood: "BW", Pine: "PINE", Maple: "HM" };
+    function precutSku(profile, width, species) {
+      const sp = PRECUT_SPECIES[species];
+      if (!sp || !profile) return null;
+      const code = ((profile.match(/\(([^)]+)\)/) || [])[1] || "").toUpperCase();
+      if (code.startsWith("RBA-")) return code + "-" + sp;
+      if (/^C\d+$/.test(code)) return "RBA-" + code + "-" + width + "-" + sp;
+      if (profile === '2-1/2" Ranch') return "RBA-RANCH-2.5-" + sp;
+      return null;
+    }
     function buildPrecutCsv(units, job, catalog) {
       const parts = precutParts(job);
       const groups = {};
@@ -2199,7 +2214,7 @@
           if (!parts.includes(matFilterKey(m))) return;
           const isJamb = m.category === "Jamb";
           const item = isJamb ? (m.jambStock ? m.jambStock.label : "") : (m.profile || "");
-          const material = [m.species, item].filter(Boolean).join(" ");
+          const material = (!isJamb && m.category !== "Stop" && precutSku(item, m.width, m.species)) || [m.species, item].filter(Boolean).join(" ");
           const g = groups[material] || (groups[material] = { material, pieces: {}, stock: new Set() });
           const section = isJamb ? "jambStock" : m.category === "Stop" ? "stopProfiles" : "casingProfiles";
           const lens = (m.stockLengths && m.stockLengths.length) ? m.stockLengths
