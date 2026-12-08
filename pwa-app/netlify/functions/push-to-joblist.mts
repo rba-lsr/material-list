@@ -59,6 +59,9 @@ export default async (req: Request, context: Context) => {
         // "Job Has Custom Stain/Color" checkbox. Sent only when the client
         // supplied a real boolean, so LF-only backfill pushes never clear it.
         ...(typeof body.customStain === "boolean" ? { customStain: body.customStain } : {}),
+        // Outside precutter (2026-12-08): "none" | "all" | "some", plus the
+        // parts in words when it is a portion. Sent only when supplied.
+        ...(typeof body.precut === "string" ? { precut: body.precut, precutParts: body.precutParts || "" } : {}),
       }),
     });
 

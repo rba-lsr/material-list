@@ -2169,6 +2169,61 @@
       if (board.materialType === "Other") return "other";
       return "casing";
     }
+    // Outside precutter (Matt 2026-12-08): a vendor may cut our jambs and trim
+    // to length. A job says "none", "all" or "some" (with the parts ticked).
+    // Stools and "Other" always stay in-house (we use thicker stool stock).
+    const PRECUT_PARTS = ["jamb", "casing", "apron", "stop"];
+    function precutParts(job) {
+      if (job.precut === "all") return PRECUT_PARTS;
+      if (job.precut === "some") return PRECUT_PARTS.filter(k => job.precutParts && job.precutParts[k]);
+      return [];
+    }
+    // What the joblist is told: status plus the parts in words when it's a portion.
+    function precutStatus(job) {
+      const parts = precutParts(job);
+      if (!parts.length) return { precut: "none", precutParts: "" };
+      if (parts.length === PRECUT_PARTS.length) return { precut: "all", precutParts: "" };
+      return { precut: "some", precutParts: MAT_FILTER_DEFS.filter(d => parts.includes(d.key)).map(d => d.label).join(", ") };
+    }
+    // The precutter's "Importer" layout (his Window Trim Calculator workbook):
+    // per material a block of N job / M material / K kerf / LT, RT end trims,
+    // "S" rows of stock lengths, then "P" rows of piece length, qty, label.
+    // CSV for now, one block per material; file type and material names are
+    // still being confirmed with him.
+    function buildPrecutCsv(units, job, catalog) {
+      const parts = precutParts(job);
+      const groups = {};
+      units.forEach(unit => {
+        if (isStormDoor(unit) || !isUnitComplete(unit)) return;
+        calcMaterials(unit, catalog).forEach(m => {
+          if (!parts.includes(matFilterKey(m))) return;
+          const isJamb = m.category === "Jamb";
+          const item = isJamb ? (m.jambStock ? m.jambStock.label : "") : (m.profile || "");
+          const material = [m.species, item].filter(Boolean).join(" ");
+          const g = groups[material] || (groups[material] = { material, pieces: {}, stock: new Set() });
+          const section = isJamb ? "jambStock" : m.category === "Stop" ? "stopProfiles" : "casingProfiles";
+          const lens = (m.stockLengths && m.stockLengths.length) ? m.stockLengths
+            : (catalog ? getAvailableLengthsForItem(catalog, m.species, section, item) : [96, 120, 144]);
+          lens.forEach(l => g.stock.add(Number(l)));
+          // Jambs are ripped to width, so the label carries it.
+          const label = [unit.label, unit.location, isJamb && m.width ? toFraction(m.width) + '" wide' : ""].filter(Boolean).join(" ");
+          const len = Math.round(m.length * 1000) / 1000;
+          const key = len + "|" + label;
+          const p = g.pieces[key] || (g.pieces[key] = { len, label, qty: 0 });
+          p.qty += m.qty;
+        });
+      });
+      const cell = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+      const rows = [];
+      Object.values(groups).sort((a, b) => a.material.localeCompare(b.material)).forEach(g => {
+        rows.push(["N", job.customerName || "Job"], ["M", g.material], ["K", 0.125], ["LT", 1], ["RT", 1]);
+        rows.push(["@", "Length", "Quantity", "Label"]);
+        [...g.stock].filter(l => l > 0).sort((a, b) => b - a).forEach(l => rows.push(["S", l, 100]));
+        rows.push(["@", "Length", "Quantity", "Label"]);
+        Object.values(g.pieces).forEach(p => rows.push(["P", p.len, p.qty, p.label]));
+      });
+      return rows.map(r => r.map(cell).join(",")).join("\r\n");
+    }
     const matFilterAllOn = f => !f || MAT_FILTER_DEFS.every(d => f[d.key]);
     const matFilterNames = f => MAT_FILTER_DEFS.filter(d => f && f[d.key]).map(d => d.label).join(", ");
 
@@ -3231,6 +3286,8 @@
               pdfBase64,
               // Flags the job on the joblist timeline + prefinish queue.
               customStain: !!job.customStain,
+              // Who cuts the trim: "none" | "all" | "some" (+ which parts).
+              ...precutStatus(job),
               // Linear-feet cost data for the joblist Costs tab (not on the PDF).
               materialLf: buildMaterialLf(units, job, catalog, offsets.boardWaste),
             });
@@ -3243,6 +3300,19 @@
         })();
         return () => { cancelled = true; };
       }, [submitted, jobId]);
+
+      // Precutter file: the vendor's "Importer" layout for the parts this job
+      // sends out (see buildPrecutCsv).
+      const handlePrecutFile = () => {
+        const csv = buildPrecutCsv(units, job, catalog);
+        if (!csv) { alert("No completed units have jambs or trim marked for the precutter."); return; }
+        const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = pdfFilename().replace(/ Material List/, " Precut").replace(/\.pdf$/, ".csv");
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      };
 
       const handlePDF = async () => {
         if (pdfBusy) return;
@@ -4207,6 +4277,12 @@
                 padding: "8px 14px", borderRadius: 6, fontWeight: 600, fontSize: 12, cursor: pdfBusy ? "wait" : "pointer",
                 opacity: pdfBusy ? 0.5 : 1
               }}>{pdfBusy ? "Working…" : "Labels"}</button>
+              {precutParts(job).length > 0 && (
+                <button onClick={handlePrecutFile} title="Cut list file for the outside precutter (his Importer layout)" style={{
+                  background: "none", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.8)",
+                  padding: "8px 14px", borderRadius: 6, fontWeight: 600, fontSize: 12, cursor: "pointer"
+                }}>Precutter File</button>
+              )}
               <button onClick={exportAllPDFs} disabled={!!exportBusy} title="Save a PDF of every saved + submitted job into a folder you pick" style={{
                 background: "none", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.8)",
                 padding: "8px 14px", borderRadius: 6, fontWeight: 600, fontSize: 12, cursor: exportBusy ? "wait" : "pointer",
@@ -7251,6 +7327,34 @@
                     style={{ width: 20, height: 20, accentColor: "#6DB344" }} />
                   Job Has Custom Stain/Color
                 </label>
+              </div>
+
+              {/* Outside precutter — travels to the joblist with the list */}
+              <div style={{ marginTop: 14 }}>
+                <div style={{ fontSize: 16, fontWeight: 600, color: "#333", marginBottom: 8 }}>Trim precut by vendor</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {[["none", "None"], ["all", "All jambs + trim"], ["some", "Some"]].map(([v, label]) => {
+                    const on = (job.precut || "none") === v;
+                    return (
+                      <button key={v} onClick={() => updateJob("precut", v)} style={{
+                        padding: "8px 16px", borderRadius: 18, border: "1px solid", fontSize: 14, fontWeight: 700, cursor: "pointer",
+                        borderColor: on ? "#6DB344" : "#ccc", background: on ? "rgba(109,179,68,0.12)" : "#fff", color: on ? "#3e7020" : "#888"
+                      }}>{label}</button>
+                    );
+                  })}
+                </div>
+                {job.precut === "some" && (
+                  <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginTop: 10 }}>
+                    {MAT_FILTER_DEFS.filter(d => PRECUT_PARTS.includes(d.key)).map(d => (
+                      <label key={d.key} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, color: "#333", cursor: "pointer" }}>
+                        <input type="checkbox" checked={!!(job.precutParts && job.precutParts[d.key])}
+                          onChange={e => updateJob("precutParts", { ...(job.precutParts || {}), [d.key]: e.target.checked })}
+                          style={{ width: 20, height: 20, accentColor: "#6DB344" }} />
+                        {d.label}
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* PF Windows checkbox */}

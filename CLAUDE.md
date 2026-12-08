@@ -31,6 +31,17 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   (doors vary up to 3/4"; Matt 2026-11-19). Custom shop-built mulls are rare
   and corrected by hand. The review screen has a checkbox to keep them
   separate. Anything else stays as separate units.
+- Outside precutter (started 2026-12-08, not final): a vendor may cut our
+  jambs and trim to length. Job options has "Trim precut by vendor": None /
+  All jambs + trim / Some (tick Jambs, Casing, Aprons, Stops). Stools and
+  "Other" always stay in-house. When anything is marked, the report bar shows
+  "Precutter File": a CSV in the layout of the vendor's "Importer" tab (per
+  material: N job, M material, K 0.125 kerf, LT/RT 1, S stock-length rows,
+  P length / qty / label rows; `buildPrecutCsv`). Waiting on the vendor for:
+  file type, his material names, preferred layout. The status is sent with
+  the joblist push as `precut` ("none" | "all" | "some") + `precutParts`;
+  the joblist does not store or show it yet (needs a column and a chip on the
+  Prefinish Queue).
 - Netlify site `rba-material-list` → https://rbamateriallist.com, deploys every
   push to `main`. The root `netlify.toml` sets `base = "pwa-app"` so Netlify
   reads `pwa-app/netlify.toml` (publish `.`, functions). **Keep it.** On
