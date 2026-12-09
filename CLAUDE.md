@@ -75,8 +75,9 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   1x6, knotty pine, other stops and hand-typed names with no code are left
   out. `MTTM-NAMES.md` in the repo root is the name-for-name table (Matt's
   "rosetta stone"): keep it and the code in step. Shown in
-  whole boards, three running columns (2 / 4 / 6 weeks, each includes the
-  one before), grouped by the four stains MTTM does for us (RBA White,
+  linear feet of board stock (Matt 2026-12-09: "have all the columns just
+  show linear feet"; boards only in the tap-through), three running columns
+  ("Feet on jobs in next 2 / 4 / 6 weeks", each includes the one before), grouped by the four stains MTTM does for us (RBA White,
   Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then bare wood; tap
   a row for the jobs behind it; "Copy order list" copies the plan as text.
   MTTM takes about a month, so the next 2 weeks is a rack check (orange)

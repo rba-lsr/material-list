@@ -5254,23 +5254,23 @@
             }
             const items = (lines || []).map(mttmItem).filter(Boolean);
             return { tj, days, band: days < 0 ? -1 : days <= 14 ? 0 : days <= 28 ? 1 : 2, hasList, items,
-              boards: items.reduce((a, i) => a + i.boards, 0) };
+              feet: items.reduce((a, i) => a + i.feet, 0) };
           }).filter(u => u.days <= 42 && !(u.days < 0 && u.tj.needSource === "contract"));
-        const rows = {}; // "stain|sku" -> item with boards per band and the jobs behind it
+        const rows = {}; // "stain|sku" -> item with linear feet per band and the jobs behind it
         upcoming.filter(u => u.band >= 0).forEach(u => u.items.forEach(i => {
           const key = i.stain + "|" + i.sku;
-          const r = rows[key] || (rows[key] = { key, sku: i.sku, name: i.name, stain: i.stain, boards: [0, 0, 0], feet: 0, jobs: [] });
-          r.boards[u.band] += i.boards; r.feet += i.feet;
+          const r = rows[key] || (rows[key] = { key, sku: i.sku, name: i.name, stain: i.stain, feet: [0, 0, 0], boards: 0, jobs: [] });
+          r.feet[u.band] += i.feet; r.boards += i.boards;
           const j = r.jobs.find(x => x.u === u);
           if (j) { j.boards += i.boards; j.feet += i.feet; } else r.jobs.push({ u, boards: i.boards, feet: i.feet });
         }));
         // MTTM's stains first, in his order, then bare wood
         const stainGroups = [...MTTM_STAINS, ""].map(st => ({ st, rows: Object.values(rows).filter(r => r.stain === st).sort((a, b) => a.name.localeCompare(b.name)) })).filter(g => g.rows.length);
         const missing = upcoming.filter(u => !u.hasList);
-        const late = upcoming.filter(u => u.band < 0 && u.boards > 0);
-        const lateBoards = late.reduce((a, u) => a + u.boards, 0);
-        const bandBoards = [0, 1, 2].map(b => Object.values(rows).reduce((a, r) => a + r.boards[b], 0));
-        const bandJobs = [0, 1, 2].map(b => upcoming.filter(u => u.band === b && u.boards > 0).length);
+        const late = upcoming.filter(u => u.band < 0 && u.feet > 0);
+        const lateFeet = late.reduce((a, u) => a + u.feet, 0);
+        const bandFeet = [0, 1, 2].map(b => Object.values(rows).reduce((a, r) => a + r.feet[b], 0));
+        const bandJobs = [0, 1, 2].map(b => upcoming.filter(u => u.band === b && u.feet > 0).length);
         const dayOf = iso => Number(iso.slice(5, 7)) + "/" + Number(iso.slice(8, 10));
         const byDate = n => { const t = new Date(midnight); t.setDate(t.getDate() + n); return (t.getMonth() + 1) + "/" + t.getDate(); };
         const num = n => n > 0 ? Math.round(n).toLocaleString() : "–";
@@ -5279,9 +5279,9 @@
         const whyMissing = u => u.tj.cutlistJobId || u.tj.otherList ? "list is on file but its footage is not linked"
           : u.tj.measured ? "measured " + dayOf(u.tj.measured) + ", list not written up" : "not measured yet";
         const copyOrder = () => {
-          const text = "MTTM stock needed by " + byDate(42) + " (boards)\n" + stainGroups.map(g =>
+          const text = "MTTM stock for jobs through " + byDate(42) + " (linear feet)\n" + stainGroups.map(g =>
             "\n" + (g.st ? "Stained " + g.st : "Bare wood") + "\n" + g.rows.map(r =>
-              "  " + r.sku + "  " + r.name + ": " + num(r.boards[0] + r.boards[1] + r.boards[2]) + " boards (" + num(r.feet) + " ft); of those " + num(r.boards[0]) + " in the next 2 weeks").join("\n")).join("\n");
+              "  " + r.sku + "  " + r.name + ": " + num(r.feet[0] + r.feet[1] + r.feet[2]) + " ft; of that " + num(r.feet[0]) + " ft on jobs in the next 2 weeks").join("\n")).join("\n");
           if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => alert("Order list copied."), () => window.prompt("Copy the order list:", text));
           else window.prompt("Copy the order list:", text);
         };
@@ -5347,8 +5347,8 @@
                 {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>Can't reach the job list ({mttmFeed.error}). <button onClick={loadFeed} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#555", marginLeft: 6 }}>Try again</button></div>}
                 {mttmFeed.data && <React.Fragment>
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
-                    {card("orange", "Next 2 weeks · should already be here", num(bandBoards[0]) + " boards", bandJobs[0] + " job" + (bandJobs[0] === 1 ? "" : "s") + " needing trim by " + byDate(14) + ". Too late to order from MTTM, so check the rack.")}
-                    {card("green", "Weeks 3 to 6 · plan and order", num(bandBoards[1] + bandBoards[2]) + " boards", (bandJobs[1] + bandJobs[2]) + " job" + (bandJobs[1] + bandJobs[2] === 1 ? "" : "s") + " needing trim " + byDate(15) + " to " + byDate(42) + ". MTTM takes about a month.")}
+                    {card("orange", "Next 2 weeks · should already be here", num(bandFeet[0]) + " ft", bandJobs[0] + " job" + (bandJobs[0] === 1 ? "" : "s") + " needing trim by " + byDate(14) + ". Too late to order from MTTM, so check the rack.")}
+                    {card("green", "Weeks 3 to 6 · plan and order", num(bandFeet[1] + bandFeet[2]) + " ft", (bandJobs[1] + bandJobs[2]) + " job" + (bandJobs[1] + bandJobs[2] === 1 ? "" : "s") + " needing trim " + byDate(15) + " to " + byDate(42) + ". MTTM takes about a month.")}
                   </div>
                   {missing.length > 0 && <React.Fragment>
                     <button onClick={() => setMttmOpen(o => ({ ...o, missing: !o.missing }))} style={{ width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8, background: "#FFF4E5", border: "1px solid #F0C48A", color: "#8A5A12" }}>
@@ -5361,17 +5361,17 @@
                   </React.Fragment>}
                   {late.length > 0 && <React.Fragment>
                     <button onClick={() => setMttmOpen(o => ({ ...o, late: !o.late }))} style={{ width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8, background: "#fff", border: "1px solid #ccc", color: "#555" }}>
-                      {late.length} job{late.length > 1 ? "s are" : " is"} past the date ({num(lateBoards)} boards) and not on the rack yet. Not in the numbers below {mttmOpen.late ? "▾" : "▸"}
+                      {late.length} job{late.length > 1 ? "s are" : " is"} past the date ({num(lateFeet)} ft) and not on the rack yet. Not in the numbers below {mttmOpen.late ? "▾" : "▸"}
                     </button>
-                    {mttmOpen.late && <div style={{ background: "#fff", border: "1px solid #ccc", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{late.map(u => jobLine(u, num(u.boards) + " boards"))}</div>}
+                    {mttmOpen.late && <div style={{ background: "#fff", border: "1px solid #ccc", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{late.map(u => jobLine(u, num(u.feet) + " ft"))}</div>}
                   </React.Fragment>}
                   {stainGroups.length === 0
                     ? <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Nothing needed from MTTM in the next 6 weeks.</div>
                     : <div style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, overflowX: "auto", marginBottom: 8 }}>
                       <div style={{ padding: "12px 12px 4px", display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                         <div>
-                          <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Boards needed, by when</div>
-                          <div style={{ fontSize: 13, color: "#777" }}>Numbers are whole boards. Each column includes the one before it. Tap a row to see the jobs.</div>
+                          <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Linear feet needed, by when</div>
+                          <div style={{ fontSize: 13, color: "#777" }}>Every number is linear feet. Each column includes the one before it. Tap a row to see the jobs.</div>
                         </div>
                         <div style={{ display: "flex", gap: 6 }}>
                           <button onClick={copyOrder} style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>Copy order list</button>
@@ -5381,9 +5381,9 @@
                       <table style={{ width: "100%", borderCollapse: "collapse" }}>
                         <thead><tr>
                           <th style={{ ...th, textAlign: "left", color: "#888" }}></th>
-                          <th style={{ ...th, color: "#B3541E" }}>2 weeks<br />by {byDate(14)}</th>
-                          <th style={{ ...th, color: "#888" }}>4 weeks<br />by {byDate(28)}</th>
-                          <th style={{ ...th, color: "#3e7020" }}>6 weeks<br />by {byDate(42)}</th>
+                          <th style={{ ...th, color: "#B3541E" }}>Feet on jobs in<br />next 2 weeks</th>
+                          <th style={{ ...th, color: "#888" }}>Feet on jobs in<br />next 4 weeks</th>
+                          <th style={{ ...th, color: "#3e7020" }}>Feet on jobs in<br />next 6 weeks</th>
                         </tr></thead>
                         <tbody>
                           {stainGroups.map(g => <React.Fragment key={g.st}>
@@ -5392,35 +5392,35 @@
                               <tr onClick={() => setMttmOpen(o => ({ ...o, row: o.row === r.key ? "" : r.key }))} style={{ cursor: "pointer", background: mttmOpen.row === r.key ? "#FAFAF8" : undefined }}>
                                 <td style={{ ...cell, textAlign: "left" }}>
                                   <div style={{ fontWeight: 700 }}>{r.name} {mttmOpen.row === r.key ? "▾" : "▸"}</div>
-                                  <div style={{ fontSize: 12, color: "#999" }}>{r.sku} · {num(r.feet)} linear ft in 6 weeks</div>
+                                  <div style={{ fontSize: 12, color: "#999" }}>{r.sku}</div>
                                 </td>
-                                <td style={{ ...cell, color: "#B3541E" }}>{num(r.boards[0])}</td>
-                                <td style={cell}>{num(r.boards[0] + r.boards[1])}</td>
-                                <td style={{ ...cell, fontWeight: 800, color: "#3e7020" }}>{num(r.boards[0] + r.boards[1] + r.boards[2])}</td>
+                                <td style={{ ...cell, color: "#B3541E" }}>{num(r.feet[0])}</td>
+                                <td style={cell}>{num(r.feet[0] + r.feet[1])}</td>
+                                <td style={{ ...cell, fontWeight: 800, color: "#3e7020" }}>{num(r.feet[0] + r.feet[1] + r.feet[2])}</td>
                               </tr>
                               {mttmOpen.row === r.key && <tr><td colSpan={4} style={{ padding: "4px 14px 12px", background: "#FAFAF8", borderBottom: "1px solid #EEE" }}>
-                                <div style={{ fontSize: 13, color: "#777", margin: "4px 0" }}>{num(r.boards[0] + r.boards[1] + r.boards[2])} boards, {num(r.feet)} ft, across {r.jobs.length} job{r.jobs.length === 1 ? "" : "s"}</div>
+                                <div style={{ fontSize: 13, color: "#777", margin: "4px 0" }}>{num(r.feet[0] + r.feet[1] + r.feet[2])} ft ({num(r.boards)} boards) across {r.jobs.length} job{r.jobs.length === 1 ? "" : "s"}</div>
                                 {BANDS.map((name, b) => {
                                   const list = r.jobs.filter(j => j.u.band === b);
                                   if (!list.length) return null;
                                   return <div key={name}>
-                                    <div style={{ fontSize: 12, fontWeight: 700, color: b === 0 ? "#B3541E" : "#888", margin: "8px 0 2px" }}>{name} · {num(r.boards[b])} boards</div>
-                                    {list.map(j => jobLine(j.u, num(j.boards) + (j.boards === 1 ? " board" : " boards")))}
+                                    <div style={{ fontSize: 12, fontWeight: 700, color: b === 0 ? "#B3541E" : "#888", margin: "8px 0 2px" }}>{name} · {num(r.feet[b])} ft</div>
+                                    {list.map(j => jobLine(j.u, num(j.feet) + " ft"))}
                                   </div>;
                                 })}
                               </td></tr>}
                             </React.Fragment>)}
                           </React.Fragment>)}
                           <tr>
-                            <td style={{ ...cell, textAlign: "left", fontWeight: 800, borderBottom: "none" }}>All boards</td>
-                            <td style={{ ...cell, fontWeight: 800, color: "#B3541E", borderBottom: "none" }}>{num(bandBoards[0])}</td>
-                            <td style={{ ...cell, fontWeight: 800, borderBottom: "none" }}>{num(bandBoards[0] + bandBoards[1])}</td>
-                            <td style={{ ...cell, fontWeight: 800, color: "#3e7020", borderBottom: "none" }}>{num(bandBoards[0] + bandBoards[1] + bandBoards[2])}</td>
+                            <td style={{ ...cell, textAlign: "left", fontWeight: 800, borderBottom: "none" }}>All feet</td>
+                            <td style={{ ...cell, fontWeight: 800, color: "#B3541E", borderBottom: "none" }}>{num(bandFeet[0])}</td>
+                            <td style={{ ...cell, fontWeight: 800, borderBottom: "none" }}>{num(bandFeet[0] + bandFeet[1])}</td>
+                            <td style={{ ...cell, fontWeight: 800, color: "#3e7020", borderBottom: "none" }}>{num(bandFeet[0] + bandFeet[1] + bandFeet[2])}</td>
                           </tr>
                         </tbody>
                       </table>
                     </div>}
-                  <div style={{ fontSize: 13, color: "#777", margin: "6px 2px" }}>Whole boards from each job's material list. A scheduled job goes by its install date; the rest go by their place on the prefinish queue{mttmFeed.data.pacePerWeek ? ", at about " + mttmFeed.data.pacePerWeek + " jobs a week" : ""}. Not counted: jobs on the rack, in the PF room, prefinish done or green to go; and stools, thresholds, jamb stock wider than 1x6 and anything MTTM does not sell.</div>
+                  <div style={{ fontSize: 13, color: "#777", margin: "6px 2px" }}>Linear feet of board stock from each job's material list (whole boards, so offcuts are included). A scheduled job goes by its install date; the rest go by their place on the prefinish queue{mttmFeed.data.pacePerWeek ? ", at about " + mttmFeed.data.pacePerWeek + " jobs a week" : ""}. Not counted: jobs on the rack, in the PF room, prefinish done or green to go; and stools, thresholds, jamb stock wider than 1x6 and anything MTTM does not sell.</div>
                 </React.Fragment>}
               </div>}
               {mttmTab === "send" && <div>
