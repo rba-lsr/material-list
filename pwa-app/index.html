@@ -5354,7 +5354,10 @@
                     <button onClick={() => setMttmOpen(o => ({ ...o, missing: !o.missing }))} style={{ width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8, background: "#FFF4E5", border: "1px solid #F0C48A", color: "#8A5A12" }}>
                       ⚠ {missing.length} upcoming job{missing.length > 1 ? "s have" : " has"} no material list, so {missing.length > 1 ? "they are" : "it is"} not counted below {mttmOpen.missing ? "▾" : "▸"}
                     </button>
-                    {mttmOpen.missing && <div style={{ background: "#fff", border: "1px solid #F0C48A", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{missing.map(u => jobLine(u, <span style={{ color: "#B3541E" }}>{whyMissing(u)}</span>))}</div>}
+                    {mttmOpen.missing && <div style={{ background: "#fff", border: "1px solid #F0C48A", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{missing.map(u => jobLine(u, <span style={{ color: "#B3541E" }}>{whyMissing(u)}
+                      {/* No list anywhere: open a new job from the installer package the joblist has for it */}
+                      {!u.tj.cutlistJobId && !u.tj.otherList && <button onClick={() => startFromPackage(u.tj)} disabled={pdfParsing} style={{ ...btn, padding: "6px 12px", marginLeft: 10, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" }}>{pdfParsing ? "Loading…" : "Start list"}</button>}
+                    </span>))}</div>}
                   </React.Fragment>}
                   {late.length > 0 && <React.Fragment>
                     <button onClick={() => setMttmOpen(o => ({ ...o, late: !o.late }))} style={{ width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8, background: "#fff", border: "1px solid #ccc", color: "#555" }}>
@@ -5368,7 +5371,7 @@
                       <div style={{ padding: "12px 12px 4px", display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                         <div>
                           <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Boards needed, by when</div>
-                          <div style={{ fontSize: 13, color: "#777" }}>Each column includes the one before it. Tap a row to see the jobs.</div>
+                          <div style={{ fontSize: 13, color: "#777" }}>Numbers are whole boards. Each column includes the one before it. Tap a row to see the jobs.</div>
                         </div>
                         <div style={{ display: "flex", gap: 6 }}>
                           <button onClick={copyOrder} style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>Copy order list</button>
@@ -5389,7 +5392,7 @@
                               <tr onClick={() => setMttmOpen(o => ({ ...o, row: o.row === r.key ? "" : r.key }))} style={{ cursor: "pointer", background: mttmOpen.row === r.key ? "#FAFAF8" : undefined }}>
                                 <td style={{ ...cell, textAlign: "left" }}>
                                   <div style={{ fontWeight: 700 }}>{r.name} {mttmOpen.row === r.key ? "▾" : "▸"}</div>
-                                  <div style={{ fontSize: 12, color: "#999" }}>{r.sku}</div>
+                                  <div style={{ fontSize: 12, color: "#999" }}>{r.sku} · {num(r.feet)} linear ft in 6 weeks</div>
                                 </td>
                                 <td style={{ ...cell, color: "#B3541E" }}>{num(r.boards[0])}</td>
                                 <td style={cell}>{num(r.boards[0] + r.boards[1])}</td>

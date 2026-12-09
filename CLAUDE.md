@@ -84,7 +84,9 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   prefinish done, or green to go. A job still past its date gets its own
   fold-out line outside the columns (rare now that the queue sets dates). Jobs with no list get an orange fold-out bar saying why (not
   measured / measured, not written up / list on file but footage not
-  linked). Nobody ticks "trim here" on the joblist (0 of 167). Not built: on-hand
+  linked); a job with no list anywhere has a "Start list" button that opens
+  its installer package in the editor (`startFromPackage`, the same thing
+  the Truck Report does). Nobody ticks "trim here" on the joblist (0 of 167). Not built: on-hand
   counts, spare-piece levels, reading old "Materials Checklist" PDFs (3
   open jobs). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
