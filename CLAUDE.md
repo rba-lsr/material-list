@@ -52,7 +52,7 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
   RBA-C118-2.5-OA; `precutSku`); jamb stock is his S4S named by real
   width (Matt 2026-12-09: "S4S5.5 means 1x6"; 5/8x4 Oak -> RBA-S4S-3.5-OA,
-  `precutJambSku`; only 3.5 is on the form, wider ones follow the pattern,
+  `precutJambSku`; 3.5 and 5.5 only, MTTM does not do 3/4x8 or wider,
   5/4 stock stays ours); stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
   those, preferred layout. The home screen's "MTTM Ordering" (MTTM is the

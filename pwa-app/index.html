@@ -2206,10 +2206,11 @@
       return null;
     }
     // Jamb stock is MTTM's S4S, named by its real width (Matt 2026-12-09:
-    // "S4S5.5 means 1x6"): 5/8x4 Oak -> RBA-S4S-3.5-OA. The 5/4 stock is ours.
+    // "S4S5.5 means 1x6"): 5/8x4 Oak -> RBA-S4S-3.5-OA. Their form stops at
+    // 5.5: 3/4x8 and wider, and the 5/4 stock, are ours.
     function precutJambSku(stock, species) {
       const sp = PRECUT_SPECIES[species];
-      if (!sp || !stock || !stock.width || stock.thickness === 1.25) return null;
+      if (!sp || !stock || ![3.5, 5.5].includes(stock.width) || stock.thickness === 1.25) return null;
       return "RBA-S4S-" + stock.width + "-" + sp;
     }
     function buildPrecutSheets(units, job, catalog) {
