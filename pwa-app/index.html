@@ -2205,6 +2205,13 @@
       if (profile === '2-1/2" Ranch') return "RBA-RANCH-2.5-" + sp;
       return null;
     }
+    // Jamb stock is MTTM's S4S, named by its real width (Matt 2026-12-09:
+    // "S4S5.5 means 1x6"): 5/8x4 Oak -> RBA-S4S-3.5-OA. The 5/4 stock is ours.
+    function precutJambSku(stock, species) {
+      const sp = PRECUT_SPECIES[species];
+      if (!sp || !stock || !stock.width || stock.thickness === 1.25) return null;
+      return "RBA-S4S-" + stock.width + "-" + sp;
+    }
     function buildPrecutSheets(units, job, catalog) {
       const parts = precutParts(job);
       const groups = {};
@@ -2217,7 +2224,7 @@
           if (!parts.includes(matFilterKey(m))) return;
           const isJamb = m.category === "Jamb";
           const item = isJamb ? (m.jambStock ? m.jambStock.label : "") : (m.profile || "");
-          const material = (!isJamb && m.category !== "Stop" && precutSku(item, m.width, m.species)) || [m.species, item].filter(Boolean).join(" ");
+          const material = (isJamb ? precutJambSku(m.jambStock, m.species) : m.category !== "Stop" && precutSku(item, m.width, m.species)) || [m.species, item].filter(Boolean).join(" ");
           const g = groups[material] || (groups[material] = { material, pieces: {}, stock: new Set() });
           const section = isJamb ? "jambStock" : m.category === "Stop" ? "stopProfiles" : "casingProfiles";
           const lens = (m.stockLengths && m.stockLengths.length) ? m.stockLengths
@@ -2255,8 +2262,8 @@
     // need, whoever ends up cutting it, keyed "stain|SKU":
     // { "Premium Teak|RBA-C118-2.5-OA": 84.5, ... }. The stain is one of the
     // four MTTM finishes for us (Matt 2026-12-09), else "" = raw stock.
-    // Jamb stock, stops and anything without an MTTM name are bought as
-    // needed elsewhere and left out.
+    // Stools, stops and anything without an MTTM name are bought as needed
+    // elsewhere and left out.
     const MTTM_STAINS = ["RBA White", "Premium Teak", "Fruitwood", "Honey Maple"];
     function mttmStain(unit) {
       if (unit.finishType === "No Prefinish") return "";
@@ -2268,8 +2275,9 @@
       (units || []).forEach(unit => {
         if (isStormDoor(unit) || !isUnitComplete(unit)) return;
         calcMaterials(unit, catalog).forEach(m => {
-          if (m.category === "Jamb" || m.category === "Stop") return;
-          const sku = precutSku(m.profile || "", m.width, m.species);
+          const part = matFilterKey(m);
+          if (part === "stool" || part === "stop") return;
+          const sku = part === "jamb" ? precutJambSku(m.jambStock, m.species) : precutSku(m.profile || "", m.width, m.species);
           const key = mttmStain(unit) + "|" + sku;
           if (sku) out[key] = (out[key] || 0) + (m.length * m.qty) / 12;
         });

@@ -50,7 +50,10 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   one row per unit with the same label text, always "1 of 1"; sent as a
   trial, waiting to hear if it suits them. Casing and aprons use his SKU
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
-  RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
+  RBA-C118-2.5-OA; `precutSku`); jamb stock is his S4S named by real
+  width (Matt 2026-12-09: "S4S5.5 means 1x6"; 5/8x4 Oak -> RBA-S4S-3.5-OA,
+  `precutJambSku`; only 3.5 is on the form, wider ones follow the pattern,
+  5/4 stock stays ours); stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
   those, preferred layout. The home screen's "MTTM Ordering" (MTTM is the
   precutter; was "Send Jobs to MTTM") opens with "Stock to order" (Matt
@@ -59,8 +62,8 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   date: install date if scheduled, else the Prefinish Queue projected date,
   else first product arrival, else the contract goal, which is rough), jobs
   whose trim is not checked in,
-  matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`, casing
-  and aprons only) in 2 / 4 / 6 week views split into two-week batches by
+  matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`: jambs, casing
+  and aprons) in 2 / 4 / 6 week views split into two-week batches by
   that date; jobs with no list yet are named, not counted. Rows
   are grouped by stain for the four finishes MTTM does for us (RBA White,
   Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. MTTM's lead time is about a month (Matt 2026-12-09; jamb stock can
