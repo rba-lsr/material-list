@@ -52,8 +52,14 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
   RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
-  those, preferred layout. The home screen's "Send Jobs to MTTM" (MTTM is the
-  precutter) is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
+  those, preferred layout. The home screen's "MTTM Ordering" (MTTM is the
+  precutter; was "Send Jobs to MTTM") opens with "Stock to order" (Matt
+  2026-12-09: too much inventory, stock only what the schedule needs): the
+  truck-report feed (`?back=14&ahead=42`), jobs whose trim is not checked in,
+  matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`, casing
+  and aprons only) in 2 / 4 / 6 week views split into two-week batches by
+  product arrival date; jobs with no list yet are named, not counted. No
+  waste factor, on-hand stock or lead time yet. Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF
   push). "Email all" hands every To-send workbook to the share sheet, the

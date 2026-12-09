@@ -2251,6 +2251,22 @@
         ...bundles.map(b => [b, 1, 1, "1 of 1"])] });
       return sheets;
     }
+    // Linear feet of MTTM stock (the SKUs on their order form) a job's units
+    // need, whoever ends up cutting it: { "RBA-C118-2.5-OA": 84.5, ... }.
+    // Jamb stock, stops and anything without an MTTM name are bought as
+    // needed elsewhere and left out.
+    function mttmStockFeet(units, catalog) {
+      const out = {};
+      (units || []).forEach(unit => {
+        if (isStormDoor(unit) || !isUnitComplete(unit)) return;
+        calcMaterials(unit, catalog).forEach(m => {
+          if (m.category === "Jamb" || m.category === "Stop") return;
+          const sku = precutSku(m.profile || "", m.width, m.species);
+          if (sku) out[sku] = (out[sku] || 0) + (m.length * m.qty) / 12;
+        });
+      });
+      return out;
+    }
     // A plain .xlsx (one worksheet per material) built with the JSZip already
     // on the page. Numbers stay numbers; everything else is inline text.
     async function buildPrecutXlsx(sheets) {
@@ -4371,6 +4387,8 @@
       const [savedTab, setSavedTab] = useState("quick"); // "quick" or "edit"
       const [savedSearch, setSavedSearch] = useState("");
       const [mttmSearch, setMttmSearch] = useState("");
+      const [mttmWeeks, setMttmWeeks] = useState(2);
+      const [mttmFeed, setMttmFeed] = useState({ loading: false, error: "", data: null });
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
       const [savedSort, setSavedSort] = useState("newest"); // "newest", "oldest", "last_name", "status"
       const [savedTechFilter, setSavedTechFilter] = useState(""); // filter by tech measurer
@@ -5059,7 +5077,7 @@
                 width: "100%", padding: "14px 0", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6,
                 background: "rgba(255,255,255,0.06)", fontSize: 14, fontWeight: 600,
                 color: "rgba(255,255,255,0.7)", cursor: "pointer", letterSpacing: 0.3, marginTop: 8
-              }}>Send Jobs to MTTM ({savedJobs.filter(j => j.submitted && !j.mttmSentAt && precutParts(j.job || {}).length > 0).length})</button>
+              }}>MTTM Ordering ({savedJobs.filter(j => j.submitted && !j.mttmSentAt && precutParts(j.job || {}).length > 0).length})</button>
 
               <div style={{ display: "flex", gap: 8, width: "100%", marginTop: 10 }}>
                 <button onClick={() => setView("lumber")} style={{
@@ -5129,6 +5147,55 @@
           }
           setTimeout(() => { if (window.confirm(`Mark ${pairs.length} job(s) as sent?`)) markSent(pairs.map(p => p[0])); }, shared ? 300 : 2500);
         };
+        // ── Stock to order ── upcoming jobs from the joblist (the Truck
+        // Report feed: product arrival dates up to six weeks out), matched to
+        // the lists saved here, totalled per MTTM SKU in two-week batches.
+        // Jobs whose trim is already checked in are left out.
+        const loadFeed = async () => {
+          setMttmFeed(f => ({ ...f, loading: true, error: "" }));
+          try {
+            const res = await fetch("/api/truck-report?back=14&ahead=42", { cache: "no-store" });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `HTTP ${res.status}`);
+            setMttmFeed({ loading: false, error: "", data });
+          } catch (e) {
+            setMttmFeed(f => ({ ...f, loading: false, error: navigator.onLine ? (e.message || "Couldn't reach the joblist") : "Offline. Connect to load upcoming jobs." }));
+          }
+        };
+        if (!mttmFeed.data && !mttmFeed.loading && !mttmFeed.error) setTimeout(loadFeed, 0);
+        const orderKeyOf = (po) => {
+          const runs = String(po || "").match(/\d+/g);
+          if (!runs) return "";
+          const longest = runs.reduce((a, b) => (b.length >= a.length ? b : a), "");
+          return longest.length >= 4 ? String(parseInt(longest, 10)) : "";
+        };
+        const savedById = new Map(savedJobs.map(s => [s.id, s]));
+        const savedByOrder = new Map();
+        [...savedJobs].sort((a, b) => (a.savedAt || "").localeCompare(b.savedAt || "")).forEach(s => {
+          const k = orderKeyOf(s.job && s.job.poNumber);
+          if (k) savedByOrder.set(k, s);
+        });
+        const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+        const upcoming = ((mttmFeed.data && mttmFeed.data.jobs) || []).filter(tj => tj.truckDate && !tj.trimHere).map(tj => {
+          const [y, m, d] = tj.truckDate.split("-").map(Number);
+          const days = Math.round((new Date(y, m - 1, d) - midnight) / 86400000);
+          const saved = (tj.materialList && savedById.get(tj.materialList.cutlistJobId)) || (tj.orderKey && savedByOrder.get(tj.orderKey)) || null;
+          const feet = saved ? mttmStockFeet(saved.units, catalog) : null;
+          return { tj, days, batch: days <= 14 ? 0 : days <= 28 ? 1 : 2, saved, feet,
+            total: feet ? Object.values(feet).reduce((a, b) => a + b, 0) : 0 };
+        }).filter(u => u.days <= 42).sort((a, b) => a.days - b.days);
+        const nBatches = mttmWeeks / 2;
+        const inView = upcoming.filter(u => u.batch < nBatches);
+        const BATCH_NAMES = ["Next 2 weeks", "Weeks 3-4", "Weeks 5-6"];
+        const skuRows = {};
+        inView.forEach(u => Object.entries(u.feet || {}).forEach(([sku, ft]) => {
+          const r = skuRows[sku] || (skuRows[sku] = [0, 0, 0]);
+          r[u.batch] += ft;
+        }));
+        const skuList = Object.keys(skuRows).sort();
+        const noList = inView.filter(u => !u.saved);
+        const ft = n => n > 0 ? Math.ceil(n).toLocaleString() : "";
+        const cell = { padding: "8px 10px", borderBottom: "1px solid #EEE", fontSize: 14, textAlign: "right" };
         const btn = { padding: "9px 14px", borderRadius: 6, fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
         const grey = { ...btn, background: "#fff", border: "1px solid #ccc", color: "#888" };
         const green = { ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" };
@@ -5159,10 +5226,55 @@
           <div style={{ minHeight: "100vh", background: "#F5F5F4" }}>
             <div style={{ background: "#1C1C1C", padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", position: "sticky", top: 0, zIndex: 5 }}>
               <button onClick={() => setView("home")} style={{ background: "none", border: "none", color: "#fff", fontSize: 16, cursor: "pointer", fontWeight: 600 }}>← Home</button>
-              <div style={{ color: "#fff", fontWeight: 800, fontSize: 16, letterSpacing: 0.5 }}>Send Jobs to MTTM</div>
+              <div style={{ color: "#fff", fontWeight: 800, fontSize: 16, letterSpacing: 0.5 }}>MTTM Ordering</div>
               <div style={{ width: 60 }} />
             </div>
             <div style={{ maxWidth: 760, margin: "0 auto", padding: "20px 16px" }}>
+              <div style={{ marginBottom: 30 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>Stock to order</div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {[2, 4, 6].map(n => <button key={n} onClick={() => setMttmWeeks(n)} style={{ padding: "6px 12px", borderRadius: 16, border: "1px solid", borderColor: mttmWeeks === n ? "#6DB344" : "#ccc", background: mttmWeeks === n ? "#6DB344" : "#fff", color: mttmWeeks === n ? "#fff" : "#666", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>{n} weeks</button>)}
+                    <button onClick={loadFeed} style={{ padding: "6px 12px", borderRadius: 16, border: "1px solid #ccc", background: "#fff", color: "#666", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>Refresh</button>
+                  </div>
+                </div>
+                {mttmFeed.loading && !mttmFeed.data && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Loading upcoming jobs…</div>}
+                {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>{mttmFeed.error}</div>}
+                {mttmFeed.data && <React.Fragment>
+                  <div style={{ fontSize: 13, color: "#777", marginBottom: 8 }}>Linear feet of MTTM trim for jobs whose product arrives in the next {mttmWeeks} weeks and whose trim is not here yet. Late arrivals count in the first two weeks.</div>
+                  {noList.length > 0 && <div style={{ background: "#FFF4E5", border: "1px solid #F0C48A", borderRadius: 6, padding: "9px 12px", fontSize: 13, color: "#8A5A12", marginBottom: 8 }}>
+                    {noList.length} upcoming job{noList.length > 1 ? "s have" : " has"} no material list yet, so {noList.length > 1 ? "they are" : "it is"} not counted: {noList.map(u => u.tj.customerName).join(", ")}
+                  </div>}
+                  {skuList.length === 0
+                    ? <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>No MTTM trim needed in this window.</div>
+                    : <div style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, overflowX: "auto", marginBottom: 12 }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                        <thead><tr>
+                          <th style={{ ...cell, textAlign: "left", fontSize: 12, color: "#888" }}>MTTM SKU</th>
+                          {nBatches > 1 && BATCH_NAMES.slice(0, nBatches).map(n => <th key={n} style={{ ...cell, fontSize: 12, color: "#888" }}>{n}</th>)}
+                          <th style={{ ...cell, fontSize: 12, color: "#888" }}>{nBatches > 1 ? "Total ft" : "Feet"}</th>
+                        </tr></thead>
+                        <tbody>{skuList.map(sku => <tr key={sku}>
+                          <td style={{ ...cell, textAlign: "left", fontWeight: 700 }}>{sku}</td>
+                          {nBatches > 1 && skuRows[sku].slice(0, nBatches).map((v, i) => <td key={i} style={cell}>{ft(v)}</td>)}
+                          <td style={{ ...cell, fontWeight: 800 }}>{ft(skuRows[sku].slice(0, nBatches).reduce((a, b) => a + b, 0))}</td>
+                        </tr>)}</tbody>
+                      </table>
+                    </div>}
+                  {BATCH_NAMES.slice(0, nBatches).map((name, b) => {
+                    const list = inView.filter(u => u.batch === b);
+                    if (!list.length) return null;
+                    return <div key={name} style={{ marginBottom: 8 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "#888", margin: "10px 0 4px" }}>{name} · {list.length} job{list.length > 1 ? "s" : ""}</div>
+                      {list.map(u => <div key={u.tj.id} style={{ display: "flex", gap: 10, fontSize: 14, padding: "5px 2px", borderBottom: "1px solid #EEE" }}>
+                        <div style={{ width: 64, color: "#777" }}>{u.tj.truckDate.slice(5).replace("-", "/")}</div>
+                        <div style={{ flex: 1, fontWeight: 600 }}>{u.tj.customerName}{u.tj.installDate ? <span style={{ color: "#999", fontWeight: 400 }}> · install {String(u.tj.installDate).slice(5, 10).replace("-", "/")}</span> : null}</div>
+                        <div style={{ color: u.saved ? "#333" : "#B3541E" }}>{!u.saved ? "no list yet" : u.total > 0 ? ft(u.total) + " ft" : "no MTTM trim"}</div>
+                      </div>)}
+                    </div>;
+                  })}
+                </React.Fragment>}
+              </div>
               <div style={{ marginBottom: 26 }}>
                 {heading("To send", toSend.length, toSend.length > 0 && <button onClick={emailAll} style={green}>Email all {toSend.length}</button>)}
                 {toSend.length === 0 && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Nothing waiting. Add a job from the list below.</div>}
