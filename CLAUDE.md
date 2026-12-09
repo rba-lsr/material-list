@@ -56,28 +56,34 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   5/4 stock stays ours); stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
   those, preferred layout. The home screen's "MTTM Ordering" (MTTM is the
-  precutter; was "Send Jobs to MTTM") opens with "Stock to order" (Matt
-  2026-12-09: too much inventory, stock only what the schedule needs): the
-  joblist's `trim-need` feed through `/api/trim-need` (each open job's need
-  date: install date if scheduled, else the Prefinish Queue projected date,
-  else first product arrival, else the contract goal, which is rough), jobs
-  whose trim is not checked in,
-  matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`: jambs, casing
-  and aprons) in 2 / 4 / 6 week views split into two-week batches by
-  that date; jobs with no list here are flagged in a fold-out orange bar
-  (all six weeks), not counted. The screen has two tabs, "Stock to order"
-  and "Send jobs"; the job-by-job detail is folded away under "Jobs behind
-  these numbers" with notes (draft list, units not finished, list on the
-  joblist only). Nobody ticks "trim here" on the joblist (checked
-  2026-12-09: 0 of 167), so prefinish-done and staged jobs are dropped too
-  and past dates count in the first batch ("Due now + 2 weeks"), which is
-  total need, not a shortage. Rows
-  are grouped by stain for the four finishes MTTM does for us (RBA White,
-  Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. MTTM's lead time is about a month (Matt 2026-12-09; jamb stock can
-  sometimes be grabbed sooner), so the next-2-weeks batch is a trouble check
-  shown in orange and stock is planned from weeks 3-6; the view opens on 6
-  weeks. No on-hand stock or spare-piece levels yet (Matt wants a few spare
-  pieces per item kept on the shelf rather than a waste factor). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
+  precutter; was "Send Jobs to MTTM") has two tabs. "What to stock" (Matt
+  2026-12-09: too much inventory, stock only what the schedule needs) reads
+  the joblist's `trim-need` feed through `/api/trim-need`: every open job
+  with a need date (install date if scheduled, else the Prefinish Queue
+  projected date, else first product arrival, else the contract goal, which
+  is rough) AND its own material-list footage (`lf`, the joblist's
+  `jobs.material_lf` board lines). The screen must not depend on the lists
+  this device has loaded: the first version did, a failed `/api/jobs` load
+  left the device with its 50-job cache, and 134 of 137 jobs showed "no
+  list". A saved list is only the fallback when the joblist has no footage.
+  `mttmItem` turns a footage line into the MTTM item (`MTTM_ITEMS`: plain
+  name first, e.g. "Oak 1x6", their code small; 1x4/1x6 casing and jamb
+  stock are one item); stops, stools, thresholds, jamb stock wider than
+  1x6, knotty pine and hand-typed names with no code are left out. Shown in
+  whole boards, three running columns (2 / 4 / 6 weeks, each includes the
+  one before), grouped by the four stains MTTM does for us (RBA White,
+  Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then bare wood; tap
+  a row for the jobs behind it; "Copy order list" copies the plan as text.
+  MTTM takes about a month, so the next 2 weeks is a rack check (orange)
+  and weeks 3 to 6 are the plan (green). Jobs past their date and not
+  prefinished or staged get their own fold-out line and are NOT in the
+  columns. Jobs with no list get an orange fold-out bar saying why (not
+  measured / measured, not written up / list on file but footage not
+  linked). Nobody ticks "trim here" on the joblist (0 of 167), so
+  prefinish-done and staged are what drop a job. Not built: on-hand counts,
+  spare-piece levels, reading old "Materials Checklist" PDFs (3 open jobs),
+  `-BW-WP` white-painted names for RBA White (unconfirmed), stops as MTTM
+  stock (unconfirmed). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF
   push). "Email all" hands every To-send workbook to the share sheet, the

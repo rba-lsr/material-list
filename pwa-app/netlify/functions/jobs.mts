@@ -30,6 +30,9 @@ export default async (req: Request, context: Context) => {
           status: data.status || "in_progress",
           submitted: data.submitted || false,
           starred: data.starred || false,
+          // MTTM queue: without this a job marked Sent went back to "To send"
+          // on the next load and could be emailed twice.
+          mttmSentAt: data.mttmSentAt || null,
         });
       }
     }
