@@ -58,7 +58,9 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   truck-report feed (`?back=14&ahead=42`), jobs whose trim is not checked in,
   matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`, casing
   and aprons only) in 2 / 4 / 6 week views split into two-week batches by
-  product arrival date; jobs with no list yet are named, not counted. No
+  product arrival date; jobs with no list yet are named, not counted. Rows
+  are grouped by stain for the four finishes MTTM does for us (RBA White,
+  Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. No
   waste factor, on-hand stock or lead time yet. Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF

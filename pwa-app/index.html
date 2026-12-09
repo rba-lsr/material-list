@@ -2252,9 +2252,17 @@
       return sheets;
     }
     // Linear feet of MTTM stock (the SKUs on their order form) a job's units
-    // need, whoever ends up cutting it: { "RBA-C118-2.5-OA": 84.5, ... }.
+    // need, whoever ends up cutting it, keyed "stain|SKU":
+    // { "Premium Teak|RBA-C118-2.5-OA": 84.5, ... }. The stain is one of the
+    // four MTTM finishes for us (Matt 2026-12-09), else "" = raw stock.
     // Jamb stock, stops and anything without an MTTM name are bought as
     // needed elsewhere and left out.
+    const MTTM_STAINS = ["RBA White", "Premium Teak", "Fruitwood", "Honey Maple"];
+    function mttmStain(unit) {
+      if (unit.finishType === "No Prefinish") return "";
+      const f = (unit.finish || "").toLowerCase();
+      return MTTM_STAINS.find(n => f.includes(n.toLowerCase())) || "";
+    }
     function mttmStockFeet(units, catalog) {
       const out = {};
       (units || []).forEach(unit => {
@@ -2262,7 +2270,8 @@
         calcMaterials(unit, catalog).forEach(m => {
           if (m.category === "Jamb" || m.category === "Stop") return;
           const sku = precutSku(m.profile || "", m.width, m.species);
-          if (sku) out[sku] = (out[sku] || 0) + (m.length * m.qty) / 12;
+          const key = mttmStain(unit) + "|" + sku;
+          if (sku) out[key] = (out[key] || 0) + (m.length * m.qty) / 12;
         });
       });
       return out;
@@ -5192,7 +5201,9 @@
           const r = skuRows[sku] || (skuRows[sku] = [0, 0, 0]);
           r[u.batch] += ft;
         }));
-        const skuList = Object.keys(skuRows).sort();
+        // MTTM's stains first, in his order, then raw stock
+        const stainGroups = [...MTTM_STAINS, ""].map(st => ({ st, keys: Object.keys(skuRows).filter(k => k.split("|")[0] === st).sort() })).filter(g => g.keys.length);
+        const skuList = Object.keys(skuRows);
         const noList = inView.filter(u => !u.saved);
         const ft = n => n > 0 ? Math.ceil(n).toLocaleString() : "";
         const cell = { padding: "8px 10px", borderBottom: "1px solid #EEE", fontSize: 14, textAlign: "right" };
@@ -5254,11 +5265,14 @@
                           {nBatches > 1 && BATCH_NAMES.slice(0, nBatches).map(n => <th key={n} style={{ ...cell, fontSize: 12, color: "#888" }}>{n}</th>)}
                           <th style={{ ...cell, fontSize: 12, color: "#888" }}>{nBatches > 1 ? "Total ft" : "Feet"}</th>
                         </tr></thead>
-                        <tbody>{skuList.map(sku => <tr key={sku}>
-                          <td style={{ ...cell, textAlign: "left", fontWeight: 700 }}>{sku}</td>
-                          {nBatches > 1 && skuRows[sku].slice(0, nBatches).map((v, i) => <td key={i} style={cell}>{ft(v)}</td>)}
-                          <td style={{ ...cell, fontWeight: 800 }}>{ft(skuRows[sku].slice(0, nBatches).reduce((a, b) => a + b, 0))}</td>
-                        </tr>)}</tbody>
+                        <tbody>{stainGroups.map(g => <React.Fragment key={g.st}>
+                          <tr><td colSpan={nBatches > 1 ? nBatches + 2 : 2} style={{ ...cell, textAlign: "left", background: "#F3F6F0", fontSize: 12, fontWeight: 800, color: "#3e7020", textTransform: "uppercase", letterSpacing: 0.6 }}>{g.st ? "MTTM stains: " + g.st : "Raw (not stained by MTTM)"}</td></tr>
+                          {g.keys.map(sku => <tr key={sku}>
+                            <td style={{ ...cell, textAlign: "left", fontWeight: 700 }}>{sku.split("|")[1]}</td>
+                            {nBatches > 1 && skuRows[sku].slice(0, nBatches).map((v, i) => <td key={i} style={cell}>{ft(v)}</td>)}
+                            <td style={{ ...cell, fontWeight: 800 }}>{ft(skuRows[sku].slice(0, nBatches).reduce((a, b) => a + b, 0))}</td>
+                          </tr>)}
+                        </React.Fragment>)}</tbody>
                       </table>
                     </div>}
                   {BATCH_NAMES.slice(0, nBatches).map((name, b) => {
