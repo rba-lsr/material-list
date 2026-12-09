@@ -64,7 +64,14 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   whose trim is not checked in,
   matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`: jambs, casing
   and aprons) in 2 / 4 / 6 week views split into two-week batches by
-  that date; jobs with no list yet are named, not counted. Rows
+  that date; jobs with no list here are flagged in a fold-out orange bar
+  (all six weeks), not counted. The screen has two tabs, "Stock to order"
+  and "Send jobs"; the job-by-job detail is folded away under "Jobs behind
+  these numbers" with notes (draft list, units not finished, list on the
+  joblist only). Nobody ticks "trim here" on the joblist (checked
+  2026-12-09: 0 of 167), so prefinish-done and staged jobs are dropped too
+  and past dates count in the first batch ("Due now + 2 weeks"), which is
+  total need, not a shortage. Rows
   are grouped by stain for the four finishes MTTM does for us (RBA White,
   Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. MTTM's lead time is about a month (Matt 2026-12-09; jamb stock can
   sometimes be grabbed sooner), so the next-2-weeks batch is a trouble check

@@ -2271,6 +2271,16 @@
       const f = (unit.finish || "").toLowerCase();
       return MTTM_STAINS.find(n => f.includes(n.toLowerCase())) || "";
     }
+    // The ordering screen totals every upcoming job on each render, so keep
+    // each saved job's answer until the job or the catalog changes.
+    const mttmFeetCache = new WeakMap();
+    function mttmJobFeet(saved, catalog) {
+      const hit = mttmFeetCache.get(saved);
+      if (hit && hit.catalog === catalog) return hit.feet;
+      const feet = mttmStockFeet(saved.units, catalog);
+      mttmFeetCache.set(saved, { catalog, feet });
+      return feet;
+    }
     function mttmStockFeet(units, catalog) {
       const out = {};
       (units || []).forEach(unit => {
@@ -4406,6 +4416,8 @@
       const [savedSearch, setSavedSearch] = useState("");
       const [mttmSearch, setMttmSearch] = useState("");
       const [mttmWeeks, setMttmWeeks] = useState(6);
+      const [mttmTab, setMttmTab] = useState("stock"); // "stock" | "send"
+      const [mttmOpen, setMttmOpen] = useState({ missing: false, jobs: false });
       const [mttmFeed, setMttmFeed] = useState({ loading: false, error: "", data: null });
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
       const [savedSort, setSavedSort] = useState("newest"); // "newest", "oldest", "last_name", "status"
@@ -5091,7 +5103,7 @@
                 color: "rgba(255,255,255,0.7)", cursor: "pointer", letterSpacing: 0.3
               }}>Submitted Jobs ({savedJobs.filter(j => j.submitted).length})</button>
 
-              <button onClick={() => setView("mttm")} style={{
+              <button onClick={() => { setMttmFeed({ loading: false, error: "", data: null }); setView("mttm"); }} style={{
                 width: "100%", padding: "14px 0", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6,
                 background: "rgba(255,255,255,0.06)", fontSize: 14, fontWeight: 600,
                 color: "rgba(255,255,255,0.7)", cursor: "pointer", letterSpacing: 0.3, marginTop: 8
@@ -5169,12 +5181,14 @@
         // matched to the lists saved here, totalled per MTTM SKU in two-week
         // batches. Each job's date is the install date when it is scheduled,
         // else the Prefinish Queue's projected date, else its first product
-        // arrival, else the contract goal (Matt 2026-12-09). Jobs whose trim
-        // is already checked in are left out.
+        // arrival, else the contract goal (Matt 2026-12-09). Left out: jobs
+        // whose trim is checked in, whose prefinish is done, or that are
+        // staged, since their trim already exists. Dates already past (product
+        // here, not prefinished yet) count in the first batch.
         const loadFeed = async () => {
           setMttmFeed(f => ({ ...f, loading: true, error: "" }));
           try {
-            const res = await fetch("/api/trim-need?back=30&ahead=42", { cache: "no-store" });
+            const res = await fetch("/api/trim-need?back=180&ahead=42", { cache: "no-store" });
             const data = await res.json().catch(() => null);
             if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `HTTP ${res.status}`);
             setMttmFeed({ loading: false, error: "", data });
@@ -5194,18 +5208,30 @@
           const k = orderKeyOf(s.job && s.job.poNumber);
           if (k) savedByOrder.set(k, s);
         });
+        const savedById = new Map(savedJobs.map(s => [s.id, s]));
         const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-        const upcoming = ((mttmFeed.data && mttmFeed.data.jobs) || []).filter(tj => tj.needDate && !tj.trimHere).map(tj => {
-          const [y, m, d] = tj.needDate.split("-").map(Number);
-          const days = Math.round((new Date(y, m - 1, d) - midnight) / 86400000);
-          const saved = (tj.orderKey && savedByOrder.get(tj.orderKey)) || null;
-          const feet = saved ? mttmStockFeet(saved.units, catalog) : null;
-          return { tj, days, batch: days <= 14 ? 0 : days <= 28 ? 1 : 2, saved, feet,
-            total: feet ? Object.values(feet).reduce((a, b) => a + b, 0) : 0 };
-        }).filter(u => u.days <= 42).sort((a, b) => a.days - b.days);
+        const counted = new Set(); // a list shared by two joblist jobs counts once
+        const upcoming = ((mttmFeed.data && mttmFeed.data.jobs) || [])
+          .filter(tj => tj.needDate && !tj.trimHere && !tj.prefinishDone && !tj.staged)
+          .sort((a, b) => a.needDate.localeCompare(b.needDate))
+          .map(tj => {
+            const [y, m, d] = tj.needDate.split("-").map(Number);
+            const days = Math.round((new Date(y, m - 1, d) - midnight) / 86400000);
+            const saved = (tj.cutlistJobId && savedById.get(tj.cutlistJobId)) || (tj.orderKey && savedByOrder.get(tj.orderKey)) || null;
+            const repeat = !!saved && counted.has(saved.id);
+            if (saved) counted.add(saved.id);
+            const feet = saved && !repeat ? mttmJobFeet(saved, catalog) : null;
+            const unfinished = saved ? (saved.units || []).filter(u => !isStormDoor(u) && !isUnitComplete(u)).length : 0;
+            // What to say on the job's row, and whether it is a problem
+            const note = !saved ? (tj.otherList || tj.cutlistJobId ? "list is on the joblist only" : "no material list")
+              : repeat ? "counted with the job above"
+              : [!saved.submitted && "draft list", unfinished > 0 && unfinished + " unit" + (unfinished > 1 ? "s" : "") + " not finished"].filter(Boolean).join(", ");
+            return { tj, days, batch: days <= 14 ? 0 : days <= 28 ? 1 : 2, saved, feet, note,
+              total: feet ? Object.values(feet).reduce((a, b) => a + b, 0) : 0 };
+          }).filter(u => u.days <= 42);
         const nBatches = mttmWeeks / 2;
         const inView = upcoming.filter(u => u.batch < nBatches);
-        const BATCH_NAMES = ["Next 2 weeks", "Weeks 3-4", "Weeks 5-6"];
+        const BATCH_NAMES = ["Due now + 2 weeks", "Weeks 3-4", "Weeks 5-6"];
         const skuRows = {};
         inView.forEach(u => Object.entries(u.feet || {}).forEach(([sku, ft]) => {
           const r = skuRows[sku] || (skuRows[sku] = [0, 0, 0]);
@@ -5213,10 +5239,25 @@
         }));
         // MTTM's stains first, in his order, then raw stock
         const stainGroups = [...MTTM_STAINS, ""].map(st => ({ st, keys: Object.keys(skuRows).filter(k => k.split("|")[0] === st).sort() })).filter(g => g.keys.length);
-        const skuList = Object.keys(skuRows);
-        const noList = inView.filter(u => !u.saved);
+        // Missing lists are flagged for the whole six weeks, whatever view is picked
+        const missing = upcoming.filter(u => !u.saved);
         const ft = n => n > 0 ? Math.ceil(n).toLocaleString() : "";
+        const dayOf = iso => Number(iso.slice(5, 7)) + "/" + Number(iso.slice(8, 10));
+        const SOURCE = { schedule: "install scheduled", queue: "prefinish queue date", arrival: "product arrival", contract: "contract goal, rough" };
         const cell = { padding: "8px 10px", borderBottom: "1px solid #EEE", fontSize: 14, textAlign: "right" };
+        const pill = on => ({ padding: "6px 12px", borderRadius: 16, border: "1px solid", borderColor: on ? "#6DB344" : "#ccc", background: on ? "#6DB344" : "#fff", color: on ? "#fff" : "#666", fontSize: 13, fontWeight: 700, cursor: "pointer" });
+        const fold = { width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8 };
+        const jobLine = u => (
+          <div key={u.tj.id} style={{ display: "flex", gap: 10, fontSize: 14, padding: "6px 2px", borderBottom: "1px solid #EEE" }}>
+            <div style={{ width: 48, color: u.days < 0 ? "#B3541E" : "#777" }}>{dayOf(u.tj.needDate)}</div>
+            <div style={{ flex: 1 }}>
+              <span style={{ fontWeight: 600 }}>{u.tj.customerName}</span>
+              <span style={{ color: "#999" }}> · {SOURCE[u.tj.needSource] || ""}</span>
+              {u.note && <span style={{ color: "#B3541E" }}> · {u.note}</span>}
+            </div>
+            {u.feet && <div style={{ color: "#333", whiteSpace: "nowrap" }}>{u.total > 0 ? ft(u.total) + " ft" : "none"}</div>}
+          </div>
+        );
         const btn = { padding: "9px 14px", borderRadius: 6, fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
         const grey = { ...btn, background: "#fff", border: "1px solid #ccc", color: "#888" };
         const green = { ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" };
@@ -5251,33 +5292,36 @@
               <div style={{ width: 60 }} />
             </div>
             <div style={{ maxWidth: 760, margin: "0 auto", padding: "20px 16px" }}>
-              <div style={{ marginBottom: 30 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
-                  <div style={{ fontSize: 12, fontWeight: 800, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>Stock to order</div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {[2, 4, 6].map(n => <button key={n} onClick={() => setMttmWeeks(n)} style={{ padding: "6px 12px", borderRadius: 16, border: "1px solid", borderColor: mttmWeeks === n ? "#6DB344" : "#ccc", background: mttmWeeks === n ? "#6DB344" : "#fff", color: mttmWeeks === n ? "#fff" : "#666", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>{n} weeks</button>)}
-                    <button onClick={loadFeed} style={{ padding: "6px 12px", borderRadius: 16, border: "1px solid #ccc", background: "#fff", color: "#666", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>Refresh</button>
-                  </div>
+              <div style={{ display: "flex", gap: 8, marginBottom: 18 }}>
+                {[["stock", "Stock to order"], ["send", "Send jobs" + (toSend.length ? " (" + toSend.length + ")" : "")]].map(([k, label]) =>
+                  <button key={k} onClick={() => setMttmTab(k)} style={{ flex: 1, padding: "12px 0", borderRadius: 6, border: "1px solid", borderColor: mttmTab === k ? "#1C1C1C" : "#ccc", background: mttmTab === k ? "#1C1C1C" : "#fff", color: mttmTab === k ? "#fff" : "#555", fontSize: 15, fontWeight: 700, cursor: "pointer" }}>{label}</button>)}
+              </div>
+              {mttmTab === "stock" && <div>
+                <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+                  {[2, 4, 6].map(n => <button key={n} onClick={() => setMttmWeeks(n)} style={pill(mttmWeeks === n)}>{n} weeks</button>)}
+                  <div style={{ flex: 1 }} />
+                  <button onClick={loadFeed} style={pill(false)}>{mttmFeed.loading ? "Loading…" : "Refresh"}</button>
                 </div>
                 {mttmFeed.loading && !mttmFeed.data && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Loading upcoming jobs…</div>}
-                {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>{mttmFeed.error}</div>}
+                {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>Couldn't load upcoming jobs ({mttmFeed.error}). Tap Refresh to try again.</div>}
                 {mttmFeed.data && <React.Fragment>
-                  <div style={{ fontSize: 13, color: "#777", marginBottom: 8 }}>Linear feet of MTTM trim for jobs coming up in the next {mttmWeeks} weeks whose trim is not here yet. Each job goes by its install date when scheduled, then the prefinish queue date, then product arrival, then the contract goal. Dates already past count in the first two weeks.</div>
-                  <div style={{ fontSize: 13, color: "#8A5A12", marginBottom: 8 }}>MTTM takes about a month. The next 2 weeks is a trouble check: that trim should already be here or on its way. Plan stock from weeks 3-4 and 5-6.</div>
-                  {noList.length > 0 && <div style={{ background: "#FFF4E5", border: "1px solid #F0C48A", borderRadius: 6, padding: "9px 12px", fontSize: 13, color: "#8A5A12", marginBottom: 8 }}>
-                    {noList.length} upcoming job{noList.length > 1 ? "s have" : " has"} no material list yet, so {noList.length > 1 ? "they are" : "it is"} not counted: {noList.map(u => u.tj.customerName).join(", ")}
-                  </div>}
-                  {skuList.length === 0
-                    ? <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>No MTTM trim needed in this window.</div>
-                    : <div style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, overflowX: "auto", marginBottom: 12 }}>
+                  {missing.length > 0 && <React.Fragment>
+                    <button onClick={() => setMttmOpen(o => ({ ...o, missing: !o.missing }))} style={{ ...fold, background: "#FFF4E5", border: "1px solid #F0C48A", color: "#8A5A12" }}>
+                      ⚠ {missing.length} upcoming job{missing.length > 1 ? "s" : ""} not counted: no material list here {mttmOpen.missing ? "▾" : "▸"}
+                    </button>
+                    {mttmOpen.missing && <div style={{ background: "#fff", border: "1px solid #F0C48A", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{missing.map(jobLine)}</div>}
+                  </React.Fragment>}
+                  {stainGroups.length === 0
+                    ? <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>No MTTM trim needed in the next {mttmWeeks} weeks.</div>
+                    : <div style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, overflowX: "auto", marginBottom: 6 }}>
                       <table style={{ width: "100%", borderCollapse: "collapse" }}>
                         <thead><tr>
-                          <th style={{ ...cell, textAlign: "left", fontSize: 12, color: "#888" }}>MTTM SKU</th>
+                          <th style={{ ...cell, textAlign: "left", fontSize: 12, color: "#888" }}>Feet needed</th>
                           {nBatches > 1 && BATCH_NAMES.slice(0, nBatches).map((n, i) => <th key={n} style={{ ...cell, fontSize: 12, color: i === 0 ? "#B3541E" : "#888" }}>{n}</th>)}
-                          <th style={{ ...cell, fontSize: 12, color: "#888" }}>{nBatches > 1 ? "Total ft" : "Feet"}</th>
+                          <th style={{ ...cell, fontSize: 12, color: nBatches > 1 ? "#888" : "#B3541E" }}>{nBatches > 1 ? "Total" : BATCH_NAMES[0]}</th>
                         </tr></thead>
                         <tbody>{stainGroups.map(g => <React.Fragment key={g.st}>
-                          <tr><td colSpan={nBatches > 1 ? nBatches + 2 : 2} style={{ ...cell, textAlign: "left", background: "#F3F6F0", fontSize: 12, fontWeight: 800, color: "#3e7020", textTransform: "uppercase", letterSpacing: 0.6 }}>{g.st ? "MTTM stains: " + g.st : "Raw (not stained by MTTM)"}</td></tr>
+                          <tr><td colSpan={nBatches > 1 ? nBatches + 2 : 2} style={{ ...cell, textAlign: "left", background: "#F3F6F0", fontSize: 12, fontWeight: 800, color: "#3e7020", textTransform: "uppercase", letterSpacing: 0.6 }}>{g.st ? "Stained by MTTM: " + g.st : "Raw (not stained by MTTM)"}</td></tr>
                           {g.keys.map(sku => <tr key={sku}>
                             <td style={{ ...cell, textAlign: "left", fontWeight: 700 }}>{sku.split("|")[1]}</td>
                             {nBatches > 1 && skuRows[sku].slice(0, nBatches).map((v, i) => <td key={i} style={{ ...cell, color: i === 0 ? "#B3541E" : undefined }}>{ft(v)}</td>)}
@@ -5286,20 +5330,24 @@
                         </React.Fragment>)}</tbody>
                       </table>
                     </div>}
-                  {BATCH_NAMES.slice(0, nBatches).map((name, b) => {
-                    const list = inView.filter(u => u.batch === b);
-                    if (!list.length) return null;
-                    return <div key={name} style={{ marginBottom: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: "#888", margin: "10px 0 4px" }}>{name} · {list.length} job{list.length > 1 ? "s" : ""}</div>
-                      {list.map(u => <div key={u.tj.id} style={{ display: "flex", gap: 10, fontSize: 14, padding: "5px 2px", borderBottom: "1px solid #EEE" }}>
-                        <div style={{ width: 64, color: "#777" }}>{u.tj.needDate.slice(5).replace("-", "/")}</div>
-                        <div style={{ flex: 1, fontWeight: 600 }}>{u.tj.customerName}<span style={{ color: u.tj.needSource === "contract" ? "#B3541E" : "#999", fontWeight: 400 }}> · {{ schedule: "scheduled install", queue: "prefinish queue date", arrival: "product arrival", contract: "contract goal (rough)" }[u.tj.needSource] || ""}</span></div>
-                        <div style={{ color: u.saved ? "#333" : "#B3541E" }}>{!u.saved ? "no list yet" : u.total > 0 ? ft(u.total) + " ft" : "no MTTM trim"}</div>
-                      </div>)}
-                    </div>;
-                  })}
+                  <div style={{ fontSize: 13, color: "#8A5A12", margin: "6px 2px 12px" }}>MTTM takes about a month. The orange column should already be here or on order; plan stock from the later weeks.</div>
+                  <button onClick={() => setMttmOpen(o => ({ ...o, jobs: !o.jobs }))} style={{ ...fold, background: "#fff", border: "1px solid #ccc", color: "#555" }}>
+                    Jobs behind these numbers ({inView.length}) {mttmOpen.jobs ? "▾" : "▸"}
+                  </button>
+                  {mttmOpen.jobs && <div>
+                    <div style={{ fontSize: 13, color: "#777", margin: "2px 2px 6px" }}>Each job goes by its install date when scheduled, then the prefinish queue date, then product arrival, then the contract goal. Jobs with trim checked in, prefinish done or staged are left out.</div>
+                    {BATCH_NAMES.slice(0, nBatches).map((name, b) => {
+                      const list = inView.filter(u => u.batch === b);
+                      if (!list.length) return null;
+                      return <div key={name} style={{ marginBottom: 8 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: "#888", margin: "10px 0 4px" }}>{name} · {list.length} job{list.length > 1 ? "s" : ""}</div>
+                        {list.map(jobLine)}
+                      </div>;
+                    })}
+                  </div>}
                 </React.Fragment>}
-              </div>
+              </div>}
+              {mttmTab === "send" && <div>
               <div style={{ marginBottom: 26 }}>
                 {heading("To send", toSend.length, toSend.length > 0 && <button onClick={emailAll} style={green}>Email all {toSend.length}</button>)}
                 {toSend.length === 0 && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Nothing waiting. Add a job from the list below.</div>}
@@ -5324,6 +5372,7 @@
                 {others.slice(0, 40).map(s => row(s, <button onClick={() => setPrecut(s, "all")} style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>+ Add to send</button>))}
                 {others.length > 40 && <div style={{ color: "#999", fontSize: 13, padding: "6px 0" }}>Showing the newest 40. Search to find an older job.</div>}
               </div>
+              </div>}
             </div>
           </div>
         );
