@@ -2263,15 +2263,17 @@
     // ── MTTM ordering ── turns one line of a job's material-list footage (the
     // joblist's jobs.material_lf, built by buildMaterialLf: board stock by
     // material, profile, jamb stock, species, finish) into the MTTM item it is
-    // ordered as, or null when MTTM does not sell it (stops, stools,
-    // thresholds, jamb stock wider than 1x6, knotty pine, anything typed by
-    // hand that names no item on their form). Casing and jamb stock that are
-    // the same MTTM board (1x4, 1x6) land on one item.
+    // ordered as, or null when MTTM does not sell it (stools, thresholds,
+    // jamb stock wider than 1x6, knotty pine, other stops, anything typed by
+    // hand that names no item on their form). Casing, jamb stock and stops
+    // that are the same MTTM board (1x4, 1x6) land on one item. The full
+    // name-for-name table is MTTM-NAMES.md in the repo root: keep it in step.
     const MTTM_ITEMS = { // code on their order form (2026-11-17) -> what we call it
       "S4S-3.5": "1x4", "S4S-5.5": "1x6", "S4S-2.5": "1x3",
       "RANCH-2.5": '2-1/2" ranch casing', "FLAT-2.5": '2-1/2" flat casing', "FLAT-3.25": '3-1/4" flat casing',
       "C115-2.5": '2-1/2" colonial casing (C115)', "C118-2.5": '2-1/2" colonial casing (C118)',
       "COL-3.25": '3-1/4" colonial casing', "LSIDE-2.5": '2-1/2" lakeside colonial casing',
+      "TRB3-4": '3-1/4" colonial stop',
     };
     // The finishes MTTM puts on for us (Matt 2026-12-09). Only the name before
     // any "(brand)" or note counts, so "…jambs are Premium Teak" in a note on
@@ -2294,10 +2296,23 @@
         if (named) code = named[1].toUpperCase() + "-" + named[2];
         else if (colonial) code = colonial[1].toUpperCase() + "-2.5";
         else if (/^2-1\/2" Ranch$/i.test(p)) code = "RANCH-2.5";
+      } else if (line.materialType === "Stop") {
+        // Matt 2026-12-09: 1x4 stops are their S4S-3.5; colonial stops are
+        // NOT the colonial casing, they are TRB3. A stop typed with an MTTM
+        // code is taken at its word.
+        const p = String(line.profileCode || "").trim();
+        const named = p.match(/RBA-([A-Z0-9]+)-([\d.]+)/i);
+        if (named) code = named[1].toUpperCase() + "-" + named[2];
+        else if (/^1x4 Stop$/i.test(p)) code = "S4S-3.5";
+        else if (/^Colonial 3-1\/4" Stop$/i.test(p)) code = "TRB3-4";
       }
       if (!MTTM_ITEMS[code]) return null;
-      return { sku: "RBA-" + code + "-" + PRECUT_SPECIES[species], name: species + " " + MTTM_ITEMS[code],
-        stain: mttmStain(line.finish), feet: Number(line.feet) || 0, boards: Number(line.boards) || 0 };
+      const stain = mttmStain(line.finish);
+      // RBA White on basswood comes from MTTM already painted: their -WP item
+      // (Matt 2026-12-09: "They send the basswood painted").
+      const painted = stain === "RBA White" && species === "Basswood";
+      return { sku: "RBA-" + code + "-" + PRECUT_SPECIES[species] + (painted ? "-WP" : ""), name: species + " " + MTTM_ITEMS[code],
+        stain, feet: Number(line.feet) || 0, boards: Number(line.boards) || 0 };
     }
     // A plain .xlsx (one worksheet per material) built with the JSZip already
     // on the page. Numbers stay numbers; everything else is inline text.
@@ -5188,12 +5203,14 @@
         // a saved list is only the fallback for a job whose footage never
         // reached the joblist. Each job's date is the install date when it is
         // scheduled, else the Prefinish Queue's projected date, else its first
-        // product arrival, else the contract goal (Matt 2026-12-09). Left out:
-        // jobs whose trim is checked in, whose prefinish is done, or that are
-        // staged. Jobs whose date has already passed (product here for weeks,
-        // not prefinished yet: 60-odd on the real schedule) are kept out of the
-        // three columns and shown on their own line, since nothing ordered
-        // from MTTM today can help them and they would swamp the plan.
+        // product arrival, else the contract goal (Matt 2026-12-09). An
+        // unscheduled job with a place on the Prefinish Queue is dated by that
+        // place and the shop's racking pace (the joblist works it out). Left
+        // out (Matt: "anything that's already in the rack / pf room / pf done
+        // / or green to go don't need to be counted"): jobs on the rack, in
+        // the PF room, prefinish done, staged, or with trim checked in. A
+        // contract goal that has already passed means nothing and is dropped;
+        // any other job past its date gets its own line, outside the columns.
         const loadFeed = async () => {
           setMttmFeed(f => ({ ...f, loading: true, error: "" }));
           try {
@@ -5220,7 +5237,7 @@
         const savedById = new Map(savedJobs.map(s => [s.id, s]));
         const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
         const upcoming = ((mttmFeed.data && mttmFeed.data.jobs) || [])
-          .filter(tj => tj.needDate && !tj.trimHere && !tj.prefinishDone && !tj.staged)
+          .filter(tj => tj.needDate && !tj.trimHere && !tj.prefinishDone && !tj.staged && !tj.onRack && !tj.inRoom)
           .sort((a, b) => a.needDate.localeCompare(b.needDate))
           .map(tj => {
             const [y, m, d] = tj.needDate.split("-").map(Number);
@@ -5238,7 +5255,7 @@
             const items = (lines || []).map(mttmItem).filter(Boolean);
             return { tj, days, band: days < 0 ? -1 : days <= 14 ? 0 : days <= 28 ? 1 : 2, hasList, items,
               boards: items.reduce((a, i) => a + i.boards, 0) };
-          }).filter(u => u.days <= 42);
+          }).filter(u => u.days <= 42 && !(u.days < 0 && u.tj.needSource === "contract"));
         const rows = {}; // "stain|sku" -> item with boards per band and the jobs behind it
         upcoming.filter(u => u.band >= 0).forEach(u => u.items.forEach(i => {
           const key = i.stain + "|" + i.sku;
@@ -5282,7 +5299,7 @@
             <div style={{ width: 48, color: u.days < 0 ? "#B3541E" : "#777" }}>{dayOf(u.tj.needDate)}</div>
             <div style={{ flex: 1 }}>
               <span style={{ fontWeight: 600 }}>{u.tj.customerName}</span>
-              <span style={{ color: "#999" }}> · {SOURCE[u.tj.needSource] || ""}</span>
+              <span style={{ color: "#999" }}> · {u.tj.needSource === "queue" && u.tj.queuePos ? "prefinish queue #" + u.tj.queuePos : SOURCE[u.tj.needSource] || ""}</span>
             </div>
             <div style={{ color: "#333", whiteSpace: "nowrap" }}>{right}</div>
           </div>
@@ -5341,7 +5358,7 @@
                   </React.Fragment>}
                   {late.length > 0 && <React.Fragment>
                     <button onClick={() => setMttmOpen(o => ({ ...o, late: !o.late }))} style={{ width: "100%", textAlign: "left", padding: "11px 12px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 8, background: "#fff", border: "1px solid #ccc", color: "#555" }}>
-                      {late.length} job{late.length > 1 ? "s are" : " is"} past the date ({num(lateBoards)} boards) and not prefinished yet. Not in the numbers below {mttmOpen.late ? "▾" : "▸"}
+                      {late.length} job{late.length > 1 ? "s are" : " is"} past the date ({num(lateBoards)} boards) and not on the rack yet. Not in the numbers below {mttmOpen.late ? "▾" : "▸"}
                     </button>
                     {mttmOpen.late && <div style={{ background: "#fff", border: "1px solid #ccc", borderRadius: 6, padding: "4px 12px", marginBottom: 10 }}>{late.map(u => jobLine(u, num(u.boards) + " boards"))}</div>}
                   </React.Fragment>}
@@ -5400,7 +5417,7 @@
                         </tbody>
                       </table>
                     </div>}
-                  <div style={{ fontSize: 13, color: "#777", margin: "6px 2px" }}>Counts whole boards from each job's material list. Stops, stools, thresholds, jamb stock wider than 1x6 and anything MTTM does not sell are left out. Jobs with prefinish done or already staged are not counted.</div>
+                  <div style={{ fontSize: 13, color: "#777", margin: "6px 2px" }}>Whole boards from each job's material list. A scheduled job goes by its install date; the rest go by their place on the prefinish queue{mttmFeed.data.pacePerWeek ? ", at about " + mttmFeed.data.pacePerWeek + " jobs a week" : ""}. Not counted: jobs on the rack, in the PF room, prefinish done or green to go; and stools, thresholds, jamb stock wider than 1x6 and anything MTTM does not sell.</div>
                 </React.Fragment>}
               </div>}
               {mttmTab === "send" && <div>

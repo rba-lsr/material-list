@@ -59,31 +59,34 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   precutter; was "Send Jobs to MTTM") has two tabs. "What to stock" (Matt
   2026-12-09: too much inventory, stock only what the schedule needs) reads
   the joblist's `trim-need` feed through `/api/trim-need`: every open job
-  with a need date (install date if scheduled, else the Prefinish Queue
-  projected date, else first product arrival, else the contract goal, which
-  is rough) AND its own material-list footage (`lf`, the joblist's
+  with a need date (install date if scheduled; else its place on the
+  Prefinish Queue at the shop's real racking pace, about 16 jobs a week,
+  never before its product arrives; else first product arrival; else the
+  contract goal, which is rough and ignored once past) AND its own material-list footage (`lf`, the joblist's
   `jobs.material_lf` board lines). The screen must not depend on the lists
   this device has loaded: the first version did, a failed `/api/jobs` load
   left the device with its 50-job cache, and 134 of 137 jobs showed "no
   list". A saved list is only the fallback when the joblist has no footage.
   `mttmItem` turns a footage line into the MTTM item (`MTTM_ITEMS`: plain
   name first, e.g. "Oak 1x6", their code small; 1x4/1x6 casing and jamb
-  stock are one item); stops, stools, thresholds, jamb stock wider than
-  1x6, knotty pine and hand-typed names with no code are left out. Shown in
+  stock are one item); 1x4 stops are the 1x4 board and colonial stops are
+  `TRB3-4`, not the colonial casing; RBA White on basswood orders their
+  white-painted `-BW-WP` item; stools, thresholds, jamb stock wider than
+  1x6, knotty pine, other stops and hand-typed names with no code are left
+  out. `MTTM-NAMES.md` in the repo root is the name-for-name table (Matt's
+  "rosetta stone"): keep it and the code in step. Shown in
   whole boards, three running columns (2 / 4 / 6 weeks, each includes the
   one before), grouped by the four stains MTTM does for us (RBA White,
   Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then bare wood; tap
   a row for the jobs behind it; "Copy order list" copies the plan as text.
   MTTM takes about a month, so the next 2 weeks is a rack check (orange)
-  and weeks 3 to 6 are the plan (green). Jobs past their date and not
-  prefinished or staged get their own fold-out line and are NOT in the
-  columns. Jobs with no list get an orange fold-out bar saying why (not
+  and weeks 3 to 6 are the plan (green). Not counted at all (Matt 2026-12-09): jobs on the rack, in the PF room,
+  prefinish done, or green to go. A job still past its date gets its own
+  fold-out line outside the columns (rare now that the queue sets dates). Jobs with no list get an orange fold-out bar saying why (not
   measured / measured, not written up / list on file but footage not
-  linked). Nobody ticks "trim here" on the joblist (0 of 167), so
-  prefinish-done and staged are what drop a job. Not built: on-hand counts,
-  spare-piece levels, reading old "Materials Checklist" PDFs (3 open jobs),
-  `-BW-WP` white-painted names for RBA White (unconfirmed), stops as MTTM
-  stock (unconfirmed). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
+  linked). Nobody ticks "trim here" on the joblist (0 of 167). Not built: on-hand
+  counts, spare-piece levels, reading old "Materials Checklist" PDFs (3
+  open jobs). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF
   push). "Email all" hands every To-send workbook to the share sheet, the
