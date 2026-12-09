@@ -55,13 +55,19 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   those, preferred layout. The home screen's "MTTM Ordering" (MTTM is the
   precutter; was "Send Jobs to MTTM") opens with "Stock to order" (Matt
   2026-12-09: too much inventory, stock only what the schedule needs): the
-  truck-report feed (`?back=14&ahead=42`), jobs whose trim is not checked in,
+  joblist's `trim-need` feed through `/api/trim-need` (each open job's need
+  date: install date if scheduled, else the Prefinish Queue projected date,
+  else first product arrival, else the contract goal, which is rough), jobs
+  whose trim is not checked in,
   matched to saved lists, linear feet per MTTM SKU (`mttmStockFeet`, casing
   and aprons only) in 2 / 4 / 6 week views split into two-week batches by
-  product arrival date; jobs with no list yet are named, not counted. Rows
+  that date; jobs with no list yet are named, not counted. Rows
   are grouped by stain for the four finishes MTTM does for us (RBA White,
-  Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. No
-  waste factor, on-hand stock or lead time yet. Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
+  Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then raw stock. MTTM's lead time is about a month (Matt 2026-12-09; jamb stock can
+  sometimes be grabbed sooner), so the next-2-weeks batch is a trouble check
+  shown in orange and stock is planned from weeks 3-6; the view opens on 6
+  weeks. No on-hand stock or spare-piece levels yet (Matt wants a few spare
+  pieces per item kept on the shelf rather than a waste factor). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF
   push). "Email all" hands every To-send workbook to the share sheet, the
