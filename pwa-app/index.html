@@ -2208,6 +2208,7 @@
     function buildPrecutSheets(units, job, catalog) {
       const parts = precutParts(job);
       const groups = {};
+      const bundles = []; // one per unit MTTM cuts for, in list order
       const nameBits = (job.customerName || "").trim().split(/\s+/).filter(Boolean);
       const who = nameBits.length > 1 ? nameBits[0][0].toUpperCase() + " " + nameBits[nameBits.length - 1] : (nameBits[0] || "");
       units.forEach(unit => {
@@ -2227,13 +2228,14 @@
           // width: MTTM only cuts to length for now, we rip the jambs.
           const stain = unit.finishType !== "No Prefinish" && unit.finish && !["No Prefinish", "Multiple"].includes(unit.finish) ? unit.finish : "";
           const label = [who, stain, [unit.label, unit.location].filter(Boolean).join(" ")].filter(Boolean).join(" - ");
+          if (!bundles.includes(label)) bundles.push(label);
           const len = Math.round(m.length * 1000) / 1000;
           const key = len + "|" + label;
           const p = g.pieces[key] || (g.pieces[key] = { len, label, qty: 0 });
           p.qty += m.qty;
         });
       });
-      return Object.values(groups).sort((a, b) => a.material.localeCompare(b.material)).map(g => {
+      const sheets = Object.values(groups).sort((a, b) => a.material.localeCompare(b.material)).map(g => {
         const rows = [];
         rows.push(["N", job.customerName || "Job"], ["M", g.material], ["K", 0.125], ["LT", 1], ["RT", 1]);
         rows.push(["@", "Length", "Quantity", "Label"]);
@@ -2242,6 +2244,12 @@
         Object.values(g.pieces).forEach(p => rows.push(["P", p.len, p.qty, p.label]));
         return { name: g.material, rows };
       });
+      // Bundle labels, laid out like MTTM's own "Labels Extended" sheet (their
+      // sample, 2026-12-09): one row per bundle. Our units are one each, so
+      // every row reads "1 of 1".
+      if (sheets.length) sheets.push({ name: "Labels Extended", rows: [["Row Labels", "Sum of Window QTY", "List Numbers", "Label Text"],
+        ...bundles.map(b => [b, 1, 1, "1 of 1"])] });
+      return sheets;
     }
     // A plain .xlsx (one worksheet per material) built with the JSZip already
     // on the page. Numbers stay numbers; everything else is inline text.

@@ -44,7 +44,11 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   material, each in the layout of the vendor's "Importer" tab (per
   material: N job, M material, K 0.125 kerf, LT/RT 1, S stock-length rows,
   P length / qty / label rows; `buildPrecutSheets` + `buildPrecutXlsx`, which
-  uses the JSZip already on the page). Casing and aprons use his SKU
+  uses the JSZip already on the page). A last sheet, "Labels Extended",
+  copies the layout of MTTM's own bundle-label sheet (their sample
+  2026-12-09: Row Labels / Sum of Window QTY / List Numbers / Label Text),
+  one row per unit with the same label text, always "1 of 1"; sent as a
+  trial, waiting to hear if it suits them. Casing and aprons use his SKU
   names from "RBA Order form 11-17-26" (RBA-<profile>-<width>-<species>, e.g.
   RBA-C118-2.5-OA; `precutSku`); jamb stock, stops, H115 and 2-1/4" Ranch are
   not on that form and keep our names. Waiting on the vendor for: names for
