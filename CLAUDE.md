@@ -79,7 +79,11 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   show linear feet"; boards only in the tap-through), three running columns
   ("Feet on jobs in next 2 / 4 / 6 weeks", each includes the one before), grouped by the four stains MTTM does for us (RBA White,
   Premium Teak, Fruitwood, Honey Maple; `MTTM_STAINS`), then bare wood; tap
-  a row for the jobs behind it; "Copy order list" copies the plan as text.
+  a row for the jobs behind it, each with an "already stocked" checkbox
+  (Matt 2026-12-09). A tick is one job's share of one item; ticked feet come
+  out of every number on the screen. Ticks are shared by all devices: blob
+  store `mttm-stocked`, one blob per tick, `/api/mttm-stocked`
+  (`mttm-stocked.mts`). Nothing clears a tick when a list changes; "Copy order list" copies the plan as text.
   MTTM takes about a month, so the next 2 weeks is a rack check (orange)
   and weeks 3 to 6 are the plan (green). Not counted at all (Matt 2026-12-09): jobs on the rack, in the PF room,
   prefinish done, or green to go. A job still past its date gets its own

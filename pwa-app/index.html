@@ -4437,6 +4437,7 @@
       const [mttmTab, setMttmTab] = useState("stock"); // "stock" | "send"
       const [mttmOpen, setMttmOpen] = useState({ missing: false, late: false, row: "" });
       const [mttmFeed, setMttmFeed] = useState({ loading: false, error: "", data: null });
+      const [mttmStocked, setMttmStocked] = useState(() => new Set()); // "already stocked" ticks, shared (/api/mttm-stocked)
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
       const [savedSort, setSavedSort] = useState("newest"); // "newest", "oldest", "last_name", "status"
       const [savedTechFilter, setSavedTechFilter] = useState(""); // filter by tech measurer
@@ -5217,6 +5218,10 @@
             const res = await fetch("/api/trim-need?back=180&ahead=42", { cache: "no-store" });
             const data = await res.json().catch(() => null);
             if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `HTTP ${res.status}`);
+            // The ticks load with the jobs, so a stale tick list can't show stocked trim as needed
+            const ticks = await fetch("/api/mttm-stocked", { cache: "no-store" }).then(r => r.json());
+            if (!ticks || !ticks.ok) throw new Error("couldn't load the stocked ticks");
+            setMttmStocked(new Set(ticks.keys || []));
             setMttmFeed({ loading: false, error: "", data });
           } catch (e) {
             setMttmFeed(f => ({ ...f, loading: false, error: navigator.onLine ? (e.message || "Couldn't reach the joblist") : "Offline. Connect to load upcoming jobs." }));
@@ -5254,23 +5259,36 @@
             }
             const items = (lines || []).map(mttmItem).filter(Boolean);
             return { tj, days, band: days < 0 ? -1 : days <= 14 ? 0 : days <= 28 ? 1 : 2, hasList, items,
-              feet: items.reduce((a, i) => a + i.feet, 0) };
+              feet: items.reduce((a, i) => a + i.feet, 0), left: 0 }; // left = feet not ticked as stocked
           }).filter(u => u.days <= 42 && !(u.days < 0 && u.tj.needSource === "contract"));
         const rows = {}; // "stain|sku" -> item with linear feet per band and the jobs behind it
         upcoming.filter(u => u.band >= 0).forEach(u => u.items.forEach(i => {
           const key = i.stain + "|" + i.sku;
-          const r = rows[key] || (rows[key] = { key, sku: i.sku, name: i.name, stain: i.stain, feet: [0, 0, 0], boards: 0, jobs: [] });
-          r.feet[u.band] += i.feet; r.boards += i.boards;
+          const r = rows[key] || (rows[key] = { key, sku: i.sku, name: i.name, stain: i.stain, feet: [0, 0, 0], stockedFeet: 0, jobs: [] });
+          // One tick per job per item ("this job's basswood 1x4 is on the
+          // shelf"). Ticked feet come out of every number on the screen.
+          const tick = u.tj.id + "~" + i.sku + "~" + (i.stain || "bare").replace(/\s+/g, "_");
+          const stocked = mttmStocked.has(tick);
+          if (stocked) r.stockedFeet += i.feet; else { r.feet[u.band] += i.feet; u.left += i.feet; }
           const j = r.jobs.find(x => x.u === u);
-          if (j) { j.boards += i.boards; j.feet += i.feet; } else r.jobs.push({ u, boards: i.boards, feet: i.feet });
+          if (j) j.feet += i.feet; else r.jobs.push({ u, feet: i.feet, tick, stocked });
         }));
+        const setStocked = async (tick, on) => {
+          const paint = v => setMttmStocked(prev => { const n = new Set(prev); if (v) n.add(tick); else n.delete(tick); return n; });
+          paint(on); // show it at once, put it back if the save fails
+          try {
+            const res = await fetch("/api/mttm-stocked", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: tick, on }) });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || !data.ok) throw new Error();
+          } catch { paint(!on); alert("Couldn't save that tick. Check the connection and try again."); }
+        };
         // MTTM's stains first, in his order, then bare wood
         const stainGroups = [...MTTM_STAINS, ""].map(st => ({ st, rows: Object.values(rows).filter(r => r.stain === st).sort((a, b) => a.name.localeCompare(b.name)) })).filter(g => g.rows.length);
         const missing = upcoming.filter(u => !u.hasList);
         const late = upcoming.filter(u => u.band < 0 && u.feet > 0);
         const lateFeet = late.reduce((a, u) => a + u.feet, 0);
         const bandFeet = [0, 1, 2].map(b => Object.values(rows).reduce((a, r) => a + r.feet[b], 0));
-        const bandJobs = [0, 1, 2].map(b => upcoming.filter(u => u.band === b && u.feet > 0).length);
+        const bandJobs = [0, 1, 2].map(b => upcoming.filter(u => u.band === b && u.left > 0).length);
         const dayOf = iso => Number(iso.slice(5, 7)) + "/" + Number(iso.slice(8, 10));
         const byDate = n => { const t = new Date(midnight); t.setDate(t.getDate() + n); return (t.getMonth() + 1) + "/" + t.getDate(); };
         const num = n => n > 0 ? Math.round(n).toLocaleString() : "–";
@@ -5294,8 +5312,9 @@
             <div style={{ fontSize: 13, color: "#555" }}>{small}</div>
           </div>
         );
-        const jobLine = (u, right) => (
-          <div key={u.tj.id} style={{ display: "flex", gap: 10, fontSize: 14, padding: "6px 2px", borderBottom: "1px solid #EEE" }}>
+        const jobLine = (u, right, box) => (
+          <div key={u.tj.id} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14, padding: "6px 2px", borderBottom: "1px solid #EEE", opacity: box && box.checked ? 0.5 : 1 }}>
+            {box && <input type="checkbox" checked={box.checked} onChange={e => box.set(e.target.checked)} title="Already stocked" style={{ width: 22, height: 22, margin: 0, cursor: "pointer", accentColor: "#6DB344" }} />}
             <div style={{ width: 48, color: u.days < 0 ? "#B3541E" : "#777" }}>{dayOf(u.tj.needDate)}</div>
             <div style={{ flex: 1 }}>
               <span style={{ fontWeight: 600 }}>{u.tj.customerName}</span>
@@ -5370,8 +5389,8 @@
                     : <div style={{ background: "#fff", border: "1px solid #E3E3E3", borderRadius: 8, overflowX: "auto", marginBottom: 8 }}>
                       <div style={{ padding: "12px 12px 4px", display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                         <div>
-                          <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Linear feet needed, by when</div>
-                          <div style={{ fontSize: 13, color: "#777" }}>Every number is linear feet. Each column includes the one before it. Tap a row to see the jobs.</div>
+                          <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Linear feet still to stock, by when</div>
+                          <div style={{ fontSize: 13, color: "#777" }}>Every number is linear feet. Each column includes the one before it. Tap a row to see the jobs and tick off what is already stocked.</div>
                         </div>
                         <div style={{ display: "flex", gap: 6 }}>
                           <button onClick={copyOrder} style={{ ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" }}>Copy order list</button>
@@ -5399,13 +5418,13 @@
                                 <td style={{ ...cell, fontWeight: 800, color: "#3e7020" }}>{num(r.feet[0] + r.feet[1] + r.feet[2])}</td>
                               </tr>
                               {mttmOpen.row === r.key && <tr><td colSpan={4} style={{ padding: "4px 14px 12px", background: "#FAFAF8", borderBottom: "1px solid #EEE" }}>
-                                <div style={{ fontSize: 13, color: "#777", margin: "4px 0" }}>{num(r.feet[0] + r.feet[1] + r.feet[2])} ft ({num(r.boards)} boards) across {r.jobs.length} job{r.jobs.length === 1 ? "" : "s"}</div>
+                                <div style={{ fontSize: 13, color: "#777", margin: "4px 0" }}>{num(r.feet[0] + r.feet[1] + r.feet[2])} ft still to stock across {r.jobs.filter(j => !j.stocked).length} job{r.jobs.filter(j => !j.stocked).length === 1 ? "" : "s"}{r.stockedFeet > 0 ? ", " + num(r.stockedFeet) + " ft already stocked" : ""}. Tick a job once its trim is on the shelf.</div>
                                 {BANDS.map((name, b) => {
                                   const list = r.jobs.filter(j => j.u.band === b);
                                   if (!list.length) return null;
                                   return <div key={name}>
                                     <div style={{ fontSize: 12, fontWeight: 700, color: b === 0 ? "#B3541E" : "#888", margin: "8px 0 2px" }}>{name} · {num(r.feet[b])} ft</div>
-                                    {list.map(j => jobLine(j.u, num(j.feet) + " ft"))}
+                                    {list.map(j => jobLine(j.u, j.stocked ? "stocked · " + num(j.feet) + " ft" : num(j.feet) + " ft", { checked: j.stocked, set: on => setStocked(j.tick, on) }))}
                                   </div>;
                                 })}
                               </td></tr>}
