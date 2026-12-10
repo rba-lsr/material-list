@@ -84,6 +84,11 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   out of every number on the screen. Ticks are shared by all devices: blob
   store `mttm-stocked`, one blob per tick, `/api/mttm-stocked`
   (`mttm-stocked.mts`). Nothing clears a tick when a list changes; "Copy order list" copies the plan as text.
+  "Count sheet (PDF)" (`countSheet`, Matt 2026-12-10, for the end-of-year
+  order: "don't want to spend too much money right now") is a two-page
+  letter sheet: each item's feet needed in the next 4 weeks (ticked-as-
+  stocked feet already taken out), a blank box for what is on hand and one
+  for the order, filled in by hand. On-hand counts are not stored anywhere.
   MTTM takes about a month, so the next 2 weeks is a rack check (orange)
   and weeks 3 to 6 are the plan (green). Not counted at all (Matt 2026-12-09): jobs on the rack, in the PF room,
   prefinish done, or green to go. A job still past its date gets its own
