@@ -96,7 +96,16 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   On hand = the last count typed in + orders marked arrived since - trim
   jobs have used since. "Used" is the joblist feed's `used` list
   (`/api/trim-need?usedSince=<oldest count day>`): a job's footage comes off
-  on the first of rack, PF room, prefinish done, green to go, completed. To
+  on the first of rack, PF room, prefinish done, green to go, completed.
+  That automatic figure runs beside a manual one (Matt 2026-12-14: "the
+  super automatic feature freaks me out... run that in parallel with a
+  manual process... see how close they match"): a switch at the top,
+  Manual counts (the default; on hand is the last count and nothing moves,
+  arrived orders are not added) or Automatic, remembered per device
+  (`localStorage.mttmInvAuto`). To order uses whichever is showing. Every
+  recount stores what automatic said just before it (`autoWas` on the
+  count), shown under the item and averaged in a "Recount check" line.
+  Switch the default to Automatic only when Matt says they agree. To
   order = needed in the next 6 weeks - on hand - on order. An order is
   entered by uploading the order form purchasing (Nina) emails MTTM ("MTTM
   RBA Order form.xlsx": SKU Name, ..., Amt to Order in linear feet, Notes;

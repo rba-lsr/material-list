@@ -4506,6 +4506,9 @@
       const [mttmFeed, setMttmFeed] = useState({ loading: false, error: "", data: null });
       const [mttmStocked, setMttmStocked] = useState(() => new Set()); // "already stocked" ticks, shared (/api/mttm-stocked)
       const [mttmInv, setMttmInv] = useState({ counts: {}, orders: [] }); // shelf counts + orders, shared (/api/mttm-inventory)
+      // Manual (what was counted, nothing moves) or Automatic on-hand. Manual
+      // until the two are seen to agree; remembered on this device.
+      const [mttmAuto, setMttmAuto] = useState(() => { try { return localStorage.getItem("mttmInvAuto") === "1"; } catch { return false; } });
       const [mttmDraft, setMttmDraft] = useState(null); // the order being entered on the Inventory tab
       const [mttmExtra, setMttmExtra] = useState([]); // items added to the Inventory tab by hand, until they have a count
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
@@ -5382,7 +5385,8 @@
           if (v && v.count && job.pulledAt > v.count.day) v.used += i.feet;
         }));
         Object.values(invRows).forEach(v => {
-          v.onHand = v.count ? Math.max(0, v.count.feet + v.received - v.used) : v.received;
+          v.auto = v.count ? Math.max(0, v.count.feet + v.received - v.used) : v.received;
+          v.onHand = mttmAuto ? v.auto : v.count ? v.count.feet : 0;
           v.toOrder = Math.max(0, v.need6 - v.onHand - v.onOrder);
         });
         const invGroups = [...MTTM_STAINS, ""].map(st => ({ st, rows: Object.values(invRows).filter(v => v.stain === st).sort((a, b) => a.name.localeCompare(b.name)) })).filter(g => g.rows.length);
@@ -5395,11 +5399,11 @@
         };
         const localDay = () => { const t = new Date(); return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); };
         // What is on the shelf right now. Blank clears the count.
-        const saveCount = async (key, text) => {
+        const saveCount = async (key, text, autoWas) => {
           const feet = text === "" ? null : Number(text.replace(/,/g, ""));
           if (feet != null && !(feet >= 0)) { alert("Enter the feet on hand as a number."); return; }
           try {
-            const data = await invPost({ type: "count", key, feet, day: localDay() });
+            const data = await invPost({ type: "count", key, feet, day: localDay(), autoWas });
             setMttmInv(prev => { const counts = { ...prev.counts }; if (feet == null) delete counts[key]; else counts[key] = data.count; return { ...prev, counts }; });
           } catch (e) { alert("Couldn't save that count (" + (e.message || e) + "). Check the connection and try again."); }
         };
@@ -5692,7 +5696,19 @@
                       {o.lines.map((l, i) => <div key={i} style={{ display: "flex", padding: "3px 0" }}><div style={{ flex: 1 }}>{mttmSkuName(l.sku)}{l.stain ? ", " + l.stain : ""} <span style={{ color: "#999", fontSize: 12 }}>{l.sku}</span></div><div>{num(l.feet)} ft</div></div>)}
                     </details>
                   </div>;
+                  const checked = Object.values(invRows).filter(v => v.count && v.count.autoWas != null);
+                  const avgOff = checked.length ? Math.round(checked.reduce((a, v) => a + Math.abs(v.count.autoWas - v.count.feet), 0) / checked.length) : 0;
+                  const mode = (on, label, sub) => <button onClick={() => { setMttmAuto(on); try { localStorage.setItem("mttmInvAuto", on ? "1" : "0"); } catch {} }}
+                    style={{ flex: 1, padding: "9px 8px", borderRadius: 6, border: "1px solid", borderColor: mttmAuto === on ? "#3e7020" : "#ccc", background: mttmAuto === on ? "#EEF6E8" : "#fff", color: mttmAuto === on ? "#3e7020" : "#666", cursor: "pointer", textAlign: "left" }}>
+                    <div style={{ fontSize: 14, fontWeight: 800 }}>{mttmAuto === on ? "● " : "○ "}{label}</div><div style={{ fontSize: 12 }}>{sub}</div></button>;
                   return <React.Fragment>
+                    <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+                      {mode(false, "Manual counts", "On hand is what was last counted. Nothing moves by itself.")}
+                      {mode(true, "Automatic", "The count, plus orders arrived, less trim jobs have used.")}
+                    </div>
+                    <div style={{ fontSize: 13, color: "#777", margin: "0 2px 14px" }}>{checked.length
+                      ? "Recount check: on " + checked.length + " item" + (checked.length === 1 ? "" : "s") + " recounted so far, automatic was off by " + avgOff.toLocaleString() + " ft on average."
+                      : "Each time you recount an item, the app notes what automatic had said, so you can see how close the two run."}</div>
                     <div style={{ background: "#fff", border: "1px solid #ddd", borderRadius: 8, overflow: "hidden", marginBottom: 18 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "12px 14px 4px" }}>
                         <div style={{ flex: 1, minWidth: 220 }}>
@@ -5714,8 +5730,13 @@
                           {invGroups.map(g => <React.Fragment key={g.st || "bare"}>
                             <tr><td colSpan={5} style={{ padding: "8px 10px", background: "#F4F6F1", fontSize: 12, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: g.st ? "#3e7020" : "#666", borderBottom: "1px solid #E4E4E0" }}>{g.st ? "MTTM stains it: " + g.st : "Bare wood (MTTM does not stain it)"}</td></tr>
                             {g.rows.map(v => {
-                              const shown = v.count || v.received ? String(Math.round(v.onHand)) : "";
-                              const why = v.count ? "counted " + dayOf(v.count.day) + (v.received ? ", +" + num(v.received) + " arrived" : "") + (v.used ? ", -" + num(v.used) + " used" : "") : v.received ? "from orders, not counted" : "not counted";
+                              const shown = v.count || (mttmAuto && v.received) ? String(Math.round(v.onHand)) : "";
+                              const moved = (v.received ? ", +" + num(v.received) + " arrived" : "") + (v.used ? ", -" + num(v.used) + " used" : "");
+                              const why = !v.count ? (v.received ? (mttmAuto ? "from orders, not counted" : "not counted, " + num(v.received) + " arrived") : "not counted")
+                                : "counted " + dayOf(v.count.day) + (mttmAuto ? moved : moved ? " · automatic says " + Math.round(v.auto).toLocaleString() : "");
+                              // How the automatic figure did at the last recount
+                              const off = v.count && v.count.autoWas != null ? Math.round(v.count.autoWas - v.count.feet) : null;
+                              const check = off == null ? "" : off === 0 ? "automatic matched that count" : "automatic was " + Math.abs(off).toLocaleString() + " ft " + (off > 0 ? "over" : "under") + " at that count";
                               return <tr key={v.key}>
                                 <td style={{ ...cell, textAlign: "left" }}>
                                   <div style={{ fontWeight: 700, color: "#1C1C1C" }}>{v.name}</div>
@@ -5725,9 +5746,10 @@
                                 <td style={{ ...cell, paddingTop: 6, paddingBottom: 6 }}>
                                   <input key={v.key + ":" + shown} defaultValue={shown} inputMode="numeric" placeholder="ft"
                                     onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
-                                    onBlur={e => { const t = e.target.value.trim(); if (t !== shown && (t !== "" || v.count)) saveCount(v.key, t); }}
+                                    onBlur={e => { const t = e.target.value.trim(); if (t !== shown && (t !== "" || v.count)) saveCount(v.key, t, v.count ? v.auto : null); }}
                                     style={{ ...inp, width: 82, textAlign: "right" }} />
                                   <div style={{ fontSize: 11, color: "#999", marginTop: 2 }}>{why}</div>
+                                  {check && <div style={{ fontSize: 11, color: off === 0 ? "#3e7020" : "#B3541E" }}>{check}</div>}
                                 </td>
                                 <td style={cell}>{num(v.onOrder)}</td>
                                 <td style={{ ...cell, fontWeight: 800, color: "#3e7020" }}>{num(v.toOrder)}</td>
@@ -5796,7 +5818,9 @@
                     {open.map(orderCard)}
                     {got.length > 0 && <div style={{ fontSize: 13, fontWeight: 700, color: "#888", margin: "14px 2px 6px" }}>Arrived</div>}
                     {got.map(orderCard)}
-                    <div style={{ fontSize: 13, color: "#777", margin: "10px 2px" }}>On hand starts from the last count and moves by itself: an order adds to it when you mark it arrived, and a job's trim comes off when the job goes on the rack, into the PF room, is prefinished, goes green to go or is completed. Recount any time by typing a new number. Jobs ticked as already stocked are not in Needed, so leave their trim out of the count.</div>
+                    <div style={{ fontSize: 13, color: "#777", margin: "10px 2px" }}>{mttmAuto
+                      ? "Automatic: on hand starts from the last count and moves by itself. An order adds to it when you mark it arrived, and a job's trim comes off when the job goes on the rack, into the PF room, is prefinished, goes green to go or is completed."
+                      : "Manual: on hand is the last count, and To order uses only that. An arrived order is not added, so recount the item when it comes in."} Recount any time by typing a new number. Jobs ticked as already stocked are not in Needed, so leave their trim out of the count.</div>
                   </React.Fragment>;
                 })()}
               </div>}

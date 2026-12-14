@@ -4,7 +4,7 @@ import type { Context, Config } from "@netlify/functions";
 // MTTM inventory, shared by every device (Matt 2026-12-14: "whole point is to
 // not order stuff we have in inventory"). One blob per thing so two people
 // saving at once never overwrite each other:
-//   count~<sku>~<stain>  { feet, at, day }  what was counted on the shelf, and when
+//   count~<sku>~<stain>  { feet, at, day, autoWas? }  what was counted on the shelf, and when
 //   order~<id>           { id, orderedDay, note, lines: [{ sku, stain, feet }], receivedAt }
 // The app works out on hand = count + orders received since - trim jobs have
 // used since (the joblist's trim-need `used` list). Nothing here is deleted
@@ -42,7 +42,11 @@ export default async (req: Request, context: Context) => {
       if (body.feet == null) { await store.delete("count~" + body.key); return json({ ok: true }); }
       const feet = Number(body.feet);
       if (!Number.isFinite(feet) || feet < 0 || feet > 1e6 || !DAY.test(body.day || "")) return json({ ok: false, error: "bad count" }, 400);
-      const count = { feet, at: new Date().toISOString(), day: body.day };
+      // autoWas: what the automatic figure said just before this recount, kept
+      // so the two can be compared (Matt 2026-12-14: run them side by side).
+      const autoWas = Number(body.autoWas);
+      const count = { feet, at: new Date().toISOString(), day: body.day,
+        ...(body.autoWas != null && Number.isFinite(autoWas) && autoWas >= 0 ? { autoWas } : {}) };
       await store.setJSON("count~" + body.key, count);
       return json({ ok: true, count });
     }
