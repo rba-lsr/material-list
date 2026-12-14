@@ -114,7 +114,10 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   on screen before saving. "It arrived" moves an order into on hand. Not
   built: reading the order email by itself (the app has no mailbox access;
   same server-side email idea as package filing).
-  MTTM takes about a month, so the next 2 weeks is a rack check (orange)
+  MTTM takes about a month, so the next 2 weeks is a shelf check (orange; "next up on the
+  prefinish queue", not a deadline: jobs installing soon are already racked
+  or staged and left out, and On Rack is the "stock picked" signal, Matt
+  2026-12-14)
   and weeks 3 to 6 are the plan (green). Not counted at all (Matt 2026-12-09): jobs on the rack, in the PF room,
   prefinish done, or green to go. A job still past its date gets its own
   fold-out line outside the columns (rare now that the queue sets dates). Jobs with no list get an orange fold-out bar saying why (not

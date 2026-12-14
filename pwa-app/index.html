@@ -5591,7 +5591,8 @@
                 {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>Can't reach the job list ({mttmFeed.error}). <button onClick={loadFeed} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#555", marginLeft: 6 }}>Try again</button></div>}
                 {mttmFeed.data && <React.Fragment>
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
-                    {card("orange", "Next 2 weeks · should already be here", num(bandFeet[0]) + " ft", bandJobs[0] + " job" + (bandJobs[0] === 1 ? "" : "s") + " needing trim by " + byDate(14) + ". Too late to order from MTTM, so check the rack.")}
+                    {/* Not a deadline (Matt 2026-12-14): jobs installing soon are already racked or staged and left out. These are the next jobs the prefinish crew reaches. */}
+                    {card("orange", "Next 2 weeks · next up on the prefinish queue", num(bandFeet[0]) + " ft", bandJobs[0] + " job" + (bandJobs[0] === 1 ? "" : "s") + " not on the rack yet that come up by " + byDate(14) + ". Check the shelf covers them; a new MTTM order takes about a month.")}
                     {card("green", "Weeks 3 to 6 · plan and order", num(bandFeet[1] + bandFeet[2]) + " ft", (bandJobs[1] + bandJobs[2]) + " job" + (bandJobs[1] + bandJobs[2] === 1 ? "" : "s") + " needing trim " + byDate(15) + " to " + byDate(42) + ". MTTM takes about a month.")}
                   </div>
                   {missing.length > 0 && <React.Fragment>
