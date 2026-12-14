@@ -2314,6 +2314,73 @@
       return { sku: "RBA-" + code + "-" + PRECUT_SPECIES[species] + (painted ? "-WP" : ""), name: species + " " + MTTM_ITEMS[code],
         stain, feet: Number(line.feet) || 0, boards: Number(line.boards) || 0 };
     }
+    // ---- MTTM inventory (Matt 2026-12-14) ----
+    // An inventory line is one MTTM item in one finish: "<sku>~<stain>".
+    const mttmStainSlug = st => (st || "bare").replace(/\s+/g, "_");
+    const mttmInvKey = (sku, stain) => sku + "~" + mttmStainSlug(stain);
+    // RBA White basswood is MTTM's painted -WP item, whichever way it was entered.
+    function mttmNormLine(sku, stain) {
+      sku = String(sku || "").trim().toUpperCase();
+      stain = MTTM_STAINS.includes(stain) ? stain : "";
+      if (/-BW-WP$/.test(sku)) stain = "RBA White";
+      else if (stain === "RBA White" && /-BW$/.test(sku)) sku += "-WP";
+      return { sku, stain };
+    }
+    function mttmSkuName(sku) {
+      const m = String(sku).match(/^RBA-(.+?)-(OA|BW|PINE|HM)(-WP|-PR)?$/i);
+      if (!m) return sku;
+      const species = Object.keys(PRECUT_SPECIES).find(k => PRECUT_SPECIES[k] === m[2].toUpperCase());
+      const item = MTTM_ITEMS[m[1].toUpperCase()];
+      return item ? species + " " + item + (m[3] && m[3].toUpperCase() === "-PR" ? " (PR)" : "") : sku;
+    }
+    // Every cell of an .xlsx as text, row by row, all sheets (JSZip is on the page).
+    async function readXlsxGrid(file) {
+      const zip = await JSZip.loadAsync(await file.arrayBuffer());
+      const xml = async path => { const f = zip.file(path); return f ? new DOMParser().parseFromString(await f.async("string"), "application/xml") : null; };
+      const ss = await xml("xl/sharedStrings.xml");
+      const shared = ss ? [...ss.getElementsByTagName("si")].map(si => [...si.getElementsByTagName("t")].map(t => t.textContent).join("")) : [];
+      const sheets = Object.keys(zip.files).filter(f => /^xl\/worksheets\/sheet\d+\.xml$/.test(f))
+        .sort((a, b) => Number(a.match(/sheet(\d+)/)[1]) - Number(b.match(/sheet(\d+)/)[1]));
+      const grid = [];
+      for (const path of sheets) {
+        const doc = await xml(path);
+        [...doc.getElementsByTagName("row")].forEach(row => {
+          const cells = [];
+          [...row.getElementsByTagName("c")].forEach(c => {
+            const letters = (c.getAttribute("r") || "").replace(/\d+/g, "");
+            const col = letters.split("").reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+            const v = c.getElementsByTagName("v")[0], t = c.getAttribute("t");
+            cells[col < 0 ? cells.length : col] = t === "s" ? (shared[Number(v && v.textContent)] || "")
+              : t === "inlineStr" ? [...c.getElementsByTagName("t")].map(x => x.textContent).join("") : v ? v.textContent : "";
+          });
+          grid.push(cells);
+        });
+      }
+      return grid;
+    }
+    // Order lines out of MTTM's order form (the spreadsheet purchasing emails
+    // them: SKU Name … Sell Price, Amt to Order, Notes) or out of pasted text.
+    // A row counts when it has an RBA- item and an amount above zero. The
+    // amount is the "Amt to Order" column when the header is there; in a form
+    // row without it, the cell after the price; otherwise the first number
+    // after the item. A stain named in the notes sets the finish.
+    function mttmParseOrder(grid) {
+      let amtCol = -1, noteCol = -1;
+      const out = [];
+      grid.forEach(row => {
+        const cells = Array.from(row, c => String(c == null ? "" : c).trim());
+        cells.forEach((c, i) => { if (/^(amt|amount) to order$|^(qty|quantity)$/i.test(c)) amtCol = i; else if (/^notes?$/i.test(c)) noteCol = i; });
+        const si = cells.findIndex(c => /^RBA-[A-Z0-9.\-]+$/i.test(c));
+        if (si < 0) return;
+        const rest = cells.slice(si + 1), n = c => Number(String(c || "").replace(/,/g, ""));
+        const isNum = c => /^[\d,]+(\.\d+)?$/.test(c || "");
+        const feet = amtCol >= 0 ? n(cells[amtCol]) : /^(OA|BW|PINE|HM)$/i.test(rest[0] || "") ? (isNum(rest[4]) ? n(rest[4]) : 0) : n(rest.find(isNum));
+        if (!(feet > 0)) return;
+        const notes = (noteCol >= 0 ? cells[noteCol] || "" : rest.join(" ")).toLowerCase();
+        out.push({ ...mttmNormLine(cells[si], MTTM_STAINS.find(st => notes.includes(st.toLowerCase())) || ""), feet });
+      });
+      return out;
+    }
     // A plain .xlsx (one worksheet per material) built with the JSZip already
     // on the page. Numbers stay numbers; everything else is inline text.
     async function buildPrecutXlsx(sheets) {
@@ -4434,10 +4501,13 @@
       const [savedTab, setSavedTab] = useState("quick"); // "quick" or "edit"
       const [savedSearch, setSavedSearch] = useState("");
       const [mttmSearch, setMttmSearch] = useState("");
-      const [mttmTab, setMttmTab] = useState("stock"); // "stock" | "send"
+      const [mttmTab, setMttmTab] = useState("stock"); // "stock" | "inv" | "send"
       const [mttmOpen, setMttmOpen] = useState({ missing: false, late: false, row: "" });
       const [mttmFeed, setMttmFeed] = useState({ loading: false, error: "", data: null });
       const [mttmStocked, setMttmStocked] = useState(() => new Set()); // "already stocked" ticks, shared (/api/mttm-stocked)
+      const [mttmInv, setMttmInv] = useState({ counts: {}, orders: [] }); // shelf counts + orders, shared (/api/mttm-inventory)
+      const [mttmDraft, setMttmDraft] = useState(null); // the order being entered on the Inventory tab
+      const [mttmExtra, setMttmExtra] = useState([]); // items added to the Inventory tab by hand, until they have a count
       const [savedFilter, setSavedFilter] = useState("drafts"); // "drafts" or "submitted"
       const [savedSort, setSavedSort] = useState("newest"); // "newest", "oldest", "last_name", "status"
       const [savedTechFilter, setSavedTechFilter] = useState(""); // filter by tech measurer
@@ -5215,13 +5285,19 @@
         const loadFeed = async () => {
           setMttmFeed(f => ({ ...f, loading: true, error: "" }));
           try {
-            const res = await fetch("/api/trim-need?back=180&ahead=42", { cache: "no-store" });
+            // Inventory first: its oldest count date tells the joblist how far
+            // back to list the trim that jobs have used since.
+            const inv = await fetch("/api/mttm-inventory", { cache: "no-store" }).then(r => r.json());
+            if (!inv || !inv.ok) throw new Error("couldn't load the inventory");
+            const countDays = Object.values(inv.counts || {}).map(c => c.day).filter(Boolean).sort();
+            const res = await fetch("/api/trim-need?back=180&ahead=42" + (countDays.length ? "&usedSince=" + countDays[0] : ""), { cache: "no-store" });
             const data = await res.json().catch(() => null);
             if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || `HTTP ${res.status}`);
             // The ticks load with the jobs, so a stale tick list can't show stocked trim as needed
             const ticks = await fetch("/api/mttm-stocked", { cache: "no-store" }).then(r => r.json());
             if (!ticks || !ticks.ok) throw new Error("couldn't load the stocked ticks");
             setMttmStocked(new Set(ticks.keys || []));
+            setMttmInv({ counts: inv.counts || {}, orders: inv.orders || [] });
             setMttmFeed({ loading: false, error: "", data });
           } catch (e) {
             setMttmFeed(f => ({ ...f, loading: false, error: navigator.onLine ? (e.message || "Couldn't reach the joblist") : "Offline. Connect to load upcoming jobs." }));
@@ -5284,6 +5360,91 @@
         };
         // MTTM's stains first, in his order, then bare wood
         const stainGroups = [...MTTM_STAINS, ""].map(st => ({ st, rows: Object.values(rows).filter(r => r.stain === st).sort((a, b) => a.name.localeCompare(b.name)) })).filter(g => g.rows.length);
+        // ---- Inventory: on hand = last count + orders received since - trim
+        // jobs have used since (the feed's `used`: jobs racked, in the room,
+        // prefinished, green to go or completed after the count day).
+        const invRows = {};
+        const invRow = (sku, stain) => invRows[mttmInvKey(sku, stain)] || (invRows[mttmInvKey(sku, stain)] =
+          { key: mttmInvKey(sku, stain), sku, stain, name: mttmSkuName(sku), need4: 0, need6: 0, count: null, received: 0, used: 0, onOrder: 0 });
+        Object.values(rows).forEach(r => { const v = invRow(r.sku, r.stain); v.need4 = r.feet[0] + r.feet[1]; v.need6 = v.need4 + r.feet[2]; });
+        Object.entries(mttmInv.counts).forEach(([key, c]) => {
+          const cut = key.lastIndexOf("~"), slug = key.slice(cut + 1);
+          invRow(key.slice(0, cut), MTTM_STAINS.find(st => mttmStainSlug(st) === slug) || "").count = c;
+        });
+        mttmExtra.forEach(x => invRow(x.sku, x.stain));
+        mttmInv.orders.forEach(o => o.lines.forEach(l => {
+          const v = invRow(l.sku, l.stain);
+          if (!o.receivedAt) v.onOrder += l.feet;
+          else if (!v.count || o.receivedAt > v.count.at) v.received += l.feet;
+        }));
+        ((mttmFeed.data && mttmFeed.data.used) || []).forEach(job => (job.lf || []).map(mttmItem).filter(Boolean).forEach(i => {
+          const v = invRows[mttmInvKey(i.sku, i.stain)];
+          if (v && v.count && job.pulledAt > v.count.day) v.used += i.feet;
+        }));
+        Object.values(invRows).forEach(v => {
+          v.onHand = v.count ? Math.max(0, v.count.feet + v.received - v.used) : v.received;
+          v.toOrder = Math.max(0, v.need6 - v.onHand - v.onOrder);
+        });
+        const invGroups = [...MTTM_STAINS, ""].map(st => ({ st, rows: Object.values(invRows).filter(v => v.stain === st).sort((a, b) => a.name.localeCompare(b.name)) })).filter(g => g.rows.length);
+        const invTotal = f => Object.values(invRows).reduce((a, v) => a + v[f], 0);
+        const invPost = async body => {
+          const res = await fetch("/api/mttm-inventory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || "HTTP " + res.status);
+          return data;
+        };
+        const localDay = () => { const t = new Date(); return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); };
+        // What is on the shelf right now. Blank clears the count.
+        const saveCount = async (key, text) => {
+          const feet = text === "" ? null : Number(text.replace(/,/g, ""));
+          if (feet != null && !(feet >= 0)) { alert("Enter the feet on hand as a number."); return; }
+          try {
+            const data = await invPost({ type: "count", key, feet, day: localDay() });
+            setMttmInv(prev => { const counts = { ...prev.counts }; if (feet == null) delete counts[key]; else counts[key] = data.count; return { ...prev, counts }; });
+          } catch (e) { alert("Couldn't save that count (" + (e.message || e) + "). Check the connection and try again."); }
+        };
+        const saveOrder = async order => {
+          try {
+            const data = await invPost({ type: "order", order });
+            setMttmInv(prev => ({ ...prev, orders: [...prev.orders.filter(o => o.id !== order.id), data.order] }));
+            return true;
+          } catch (e) { alert("Couldn't save the order (" + (e.message || e) + "). Check the connection and try again."); return false; }
+        };
+        const deleteOrder = async o => {
+          if (!confirm("Delete the order from " + dayOf(o.orderedDay) + "? This can't be undone.")) return;
+          try { await invPost({ type: "orderDelete", id: o.id }); setMttmInv(prev => ({ ...prev, orders: prev.orders.filter(x => x.id !== o.id) })); }
+          catch (e) { alert("Couldn't delete the order (" + (e.message || e) + ")."); }
+        };
+        // Lines for the same item and finish are added together.
+        const mergeLines = lines => {
+          const by = {};
+          lines.forEach(l => { const n = mttmNormLine(l.sku, l.stain), k = mttmInvKey(n.sku, n.stain); const feet = Number(l.feet) || 0;
+            if (by[k]) by[k].feet += feet; else by[k] = { ...n, feet }; });
+          return Object.values(by);
+        };
+        const readOrderFile = async file => {
+          if (!file) return;
+          try {
+            const grid = /\.xlsx$/i.test(file.name) ? await readXlsxGrid(file) : (await file.text()).split(/\r?\n/).map(l => l.split(l.includes("\t") ? "\t" : ","));
+            const lines = mttmParseOrder(grid);
+            if (!lines.length) { alert("No order amounts found in that file. It needs MTTM's item names (RBA-…) with a number in Amt to Order."); return; }
+            setMttmDraft(d => ({ ...d, lines: mergeLines([...d.lines, ...lines]) }));
+          } catch (e) { alert("Couldn't read that file (" + (e.message || e) + "). Excel (.xlsx) and CSV files work."); }
+        };
+        const readOrderText = () => {
+          const lines = mttmParseOrder(mttmDraft.text.split(/\r?\n/).map(l => l.includes("\t") ? l.split("\t") : l.trim().split(/\s+/)));
+          if (!lines.length) { alert("No order amounts found in that text. Each line needs MTTM's item name (RBA-…) and the feet ordered."); return; }
+          setMttmDraft(d => ({ ...d, text: "", lines: mergeLines([...d.lines, ...lines]) }));
+        };
+        const copyToOrder = () => {
+          const text = "MTTM order, " + dayOf(localDay()) + " (linear feet)\n" + invGroups.map(g => { const rs = g.rows.filter(v => v.toOrder > 0); return rs.length ?
+            "\n" + (g.st ? "Stained " + g.st : "Bare wood") + "\n" + rs.map(v => "  " + v.sku + "  " + v.name + ": " + num(v.toOrder) + " ft").join("\n") : ""; }).filter(Boolean).join("\n");
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => alert("Order copied."), () => window.prompt("Copy the order:", text));
+          else window.prompt("Copy the order:", text);
+        };
+        // Every item MTTM sells us, for the pick lists
+        const allSkus = Object.keys(MTTM_ITEMS).flatMap(code => Object.keys(PRECUT_SPECIES).map(sp => "RBA-" + code + "-" + PRECUT_SPECIES[sp]))
+          .map(sku => ({ sku, name: mttmSkuName(sku) })).sort((a, b) => a.name.localeCompare(b.name));
         const missing = upcoming.filter(u => !u.hasList);
         const late = upcoming.filter(u => u.band < 0 && u.feet > 0);
         const lateFeet = late.reduce((a, u) => a + u.feet, 0);
@@ -5418,7 +5579,7 @@
             </div>
             <div style={{ maxWidth: 760, margin: "0 auto", padding: "20px 16px" }}>
               <div style={{ display: "flex", gap: 8, marginBottom: 18 }}>
-                {[["stock", "What to stock"], ["send", "Send jobs" + (toSend.length ? " (" + toSend.length + ")" : "")]].map(([k, label]) =>
+                {[["stock", "What to stock"], ["inv", "Inventory"], ["send", "Send jobs" + (toSend.length ? " (" + toSend.length + ")" : "")]].map(([k, label]) =>
                   <button key={k} onClick={() => setMttmTab(k)} style={{ flex: 1, padding: "12px 0", borderRadius: 6, border: "1px solid", borderColor: mttmTab === k ? "#1C1C1C" : "#ccc", background: mttmTab === k ? "#1C1C1C" : "#fff", color: mttmTab === k ? "#fff" : "#555", fontSize: 15, fontWeight: 700, cursor: "pointer" }}>{label}</button>)}
               </div>
               {mttmTab === "stock" && <div>
@@ -5502,6 +5663,142 @@
                     </div>}
                   <div style={{ fontSize: 13, color: "#777", margin: "6px 2px" }}>Linear feet of board stock from each job's material list (whole boards, so offcuts are included). A scheduled job goes by its install date; the rest go by their place on the prefinish queue{mttmFeed.data.pacePerWeek ? ", at about " + mttmFeed.data.pacePerWeek + " jobs a week" : ""}. Not counted: jobs on the rack, in the PF room, prefinish done or green to go; and stools, thresholds, jamb stock wider than 1x6 and anything MTTM does not sell.</div>
                 </React.Fragment>}
+              </div>}
+              {mttmTab === "inv" && <div>
+                {mttmFeed.loading && !mttmFeed.data && <div style={{ color: "#999", fontSize: 14, padding: "8px 0" }}>Loading…</div>}
+                {mttmFeed.error && <div style={{ color: "#B3541E", fontSize: 14, padding: "8px 0" }}>Can't load the inventory ({mttmFeed.error}). <button onClick={loadFeed} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#555", marginLeft: 6 }}>Try again</button></div>}
+                {mttmFeed.data && (() => {
+                  const inp = { padding: "8px 8px", borderRadius: 6, border: "1px solid #bbb", fontSize: 15, fontFamily: "inherit" };
+                  const outline = { ...btn, background: "#fff", border: "1px solid #6DB344", color: "#3e7020" };
+                  const stainPick = (value, onChange) => <select value={value} onChange={e => onChange(e.target.value)} style={{ ...inp, padding: "8px 4px" }}>
+                    <option value="">Bare wood</option>{MTTM_STAINS.map(st => <option key={st} value={st}>{st}</option>)}</select>;
+                  const skuPick = (value, onChange) => <select value={value} onChange={e => onChange(e.target.value)} style={{ ...inp, padding: "8px 4px", flex: 1, minWidth: 180 }}>
+                    <option value="">Pick an item…</option>{allSkus.map(x => <option key={x.sku} value={x.sku}>{x.name}</option>)}</select>;
+                  const open = mttmInv.orders.filter(o => !o.receivedAt).sort((a, b) => a.orderedDay.localeCompare(b.orderedDay));
+                  const got = mttmInv.orders.filter(o => o.receivedAt).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).slice(0, 10);
+                  const orderCard = o => <div key={o.id} style={{ background: "#fff", border: "1px solid #ddd", borderRadius: 8, padding: "10px 14px", marginBottom: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ flex: 1, minWidth: 200, fontSize: 15 }}>
+                        <b>Ordered {dayOf(o.orderedDay)}</b> · {num(o.lines.reduce((a, l) => a + l.feet, 0))} ft, {o.lines.length} item{o.lines.length === 1 ? "" : "s"}
+                        {o.receivedAt && <span style={{ color: "#3e7020" }}> · received {new Date(o.receivedAt).toLocaleDateString(undefined, { month: "numeric", day: "numeric" })}</span>}
+                        {o.note && <span style={{ color: "#777" }}> · {o.note}</span>}
+                      </div>
+                      {!o.receivedAt && <button onClick={() => saveOrder({ ...o, receivedAt: new Date().toISOString() })} style={{ ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" }}>It arrived</button>}
+                      {o.receivedAt && <button onClick={() => saveOrder({ ...o, receivedAt: null })} style={grey}>Not here yet</button>}
+                      <button onClick={() => deleteOrder(o)} style={grey}>Delete</button>
+                    </div>
+                    <details style={{ marginTop: 6, fontSize: 14, color: "#555" }}>
+                      <summary style={{ cursor: "pointer" }}>What is on it</summary>
+                      {o.lines.map((l, i) => <div key={i} style={{ display: "flex", padding: "3px 0" }}><div style={{ flex: 1 }}>{mttmSkuName(l.sku)}{l.stain ? ", " + l.stain : ""} <span style={{ color: "#999", fontSize: 12 }}>{l.sku}</span></div><div>{num(l.feet)} ft</div></div>)}
+                    </details>
+                  </div>;
+                  return <React.Fragment>
+                    <div style={{ background: "#fff", border: "1px solid #ddd", borderRadius: 8, overflow: "hidden", marginBottom: 18 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "12px 14px 4px" }}>
+                        <div style={{ flex: 1, minWidth: 220 }}>
+                          <div style={{ fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>What we have, and what to order</div>
+                          <div style={{ fontSize: 13, color: "#777" }}>Linear feet. Type what is on the shelf under On hand. To order = needed in the next 6 weeks, less on hand, less on order.</div>
+                        </div>
+                        <button onClick={copyToOrder} style={outline}>Copy order</button>
+                        <button onClick={loadFeed} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#555" }}>{mttmFeed.loading ? "Loading…" : "Refresh"}</button>
+                      </div>
+                      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                        <thead><tr>
+                          <th style={{ ...th, textAlign: "left" }}></th>
+                          <th style={{ ...th, color: "#888" }}>Needed,<br />next 6 weeks</th>
+                          <th style={{ ...th, color: "#888" }}>On hand</th>
+                          <th style={{ ...th, color: "#888" }}>On order</th>
+                          <th style={{ ...th, color: "#3e7020" }}>To order</th>
+                        </tr></thead>
+                        <tbody>
+                          {invGroups.map(g => <React.Fragment key={g.st || "bare"}>
+                            <tr><td colSpan={5} style={{ padding: "8px 10px", background: "#F4F6F1", fontSize: 12, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: g.st ? "#3e7020" : "#666", borderBottom: "1px solid #E4E4E0" }}>{g.st ? "MTTM stains it: " + g.st : "Bare wood (MTTM does not stain it)"}</td></tr>
+                            {g.rows.map(v => {
+                              const shown = v.count || v.received ? String(Math.round(v.onHand)) : "";
+                              const why = v.count ? "counted " + dayOf(v.count.day) + (v.received ? ", +" + num(v.received) + " arrived" : "") + (v.used ? ", -" + num(v.used) + " used" : "") : v.received ? "from orders, not counted" : "not counted";
+                              return <tr key={v.key}>
+                                <td style={{ ...cell, textAlign: "left" }}>
+                                  <div style={{ fontWeight: 700, color: "#1C1C1C" }}>{v.name}</div>
+                                  <div style={{ fontSize: 12, color: "#999" }}>{v.sku}</div>
+                                </td>
+                                <td style={cell}>{num(v.need6)}</td>
+                                <td style={{ ...cell, paddingTop: 6, paddingBottom: 6 }}>
+                                  <input key={v.key + ":" + shown} defaultValue={shown} inputMode="numeric" placeholder="ft"
+                                    onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
+                                    onBlur={e => { const t = e.target.value.trim(); if (t !== shown && (t !== "" || v.count)) saveCount(v.key, t); }}
+                                    style={{ ...inp, width: 82, textAlign: "right" }} />
+                                  <div style={{ fontSize: 11, color: "#999", marginTop: 2 }}>{why}</div>
+                                </td>
+                                <td style={cell}>{num(v.onOrder)}</td>
+                                <td style={{ ...cell, fontWeight: 800, color: "#3e7020" }}>{num(v.toOrder)}</td>
+                              </tr>;
+                            })}
+                          </React.Fragment>)}
+                          <tr>
+                            <td style={{ ...cell, textAlign: "left", fontWeight: 800, borderBottom: "none" }}>All feet</td>
+                            <td style={{ ...cell, fontWeight: 800, borderBottom: "none" }}>{num(invTotal("need6"))}</td>
+                            <td style={{ ...cell, fontWeight: 800, borderBottom: "none" }}>{num(invTotal("onHand"))}</td>
+                            <td style={{ ...cell, fontWeight: 800, borderBottom: "none" }}>{num(invTotal("onOrder"))}</td>
+                            <td style={{ ...cell, fontWeight: 800, color: "#3e7020", borderBottom: "none" }}>{num(invTotal("toOrder"))}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      {/* Stock of something no upcoming job needs: add its line, then type the count */}
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", padding: "10px 14px", borderTop: "1px solid #EEE", background: "#FAFAF8" }}>
+                        <span style={{ fontSize: 13, color: "#777" }}>Have something not listed?</span>
+                        {skuPick("", sku => { if (sku) setMttmExtra(prev => [...prev, mttmNormLine(sku, "")]); })}
+                        <span style={{ fontSize: 13, color: "#777" }}>Stained stock:</span>
+                        {MTTM_STAINS.map(st => <select key={st} value="" onChange={e => { if (e.target.value) setMttmExtra(prev => [...prev, mttmNormLine(e.target.value, st)]); }} style={{ ...inp, padding: "8px 4px", fontSize: 13 }}>
+                          <option value="">+ {st}</option>{allSkus.map(x => <option key={x.sku} value={x.sku}>{x.name}</option>)}</select>)}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", marginBottom: 8 }}>
+                      <div style={{ flex: 1, fontSize: 16, fontWeight: 800, color: "#1C1C1C" }}>Orders placed with MTTM</div>
+                      {!mttmDraft && <button onClick={() => setMttmDraft({ orderedDay: localDay(), note: "", text: "", lines: [] })} style={{ ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" }}>+ Add an order</button>}
+                    </div>
+                    {mttmDraft && <div style={{ background: "#fff", border: "2px solid #6DB344", borderRadius: 8, padding: 14, marginBottom: 12 }}>
+                      <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 8 }}>New order</div>
+                      <div style={{ fontSize: 14, color: "#555", marginBottom: 6 }}>1. Upload the order form that was emailed to MTTM (the Excel file), or paste the order here.</div>
+                      <input type="file" accept=".xlsx,.csv,.txt" onChange={e => { readOrderFile(e.target.files[0]); e.target.value = ""; }} style={{ fontSize: 14, marginBottom: 8 }} />
+                      <textarea value={mttmDraft.text} onChange={e => setMttmDraft({ ...mttmDraft, text: e.target.value })} rows={3} placeholder={"Or paste rows from the order form or the email, e.g.\nRBA-S4S-3.5-BW 500\nRBA-RANCH-2.5-OA 320 Fruitwood"} style={{ ...inp, width: "100%", boxSizing: "border-box", fontSize: 14 }} />
+                      {mttmDraft.text.trim() && <button onClick={readOrderText} style={{ ...outline, marginTop: 6 }}>Read the pasted text</button>}
+                      <div style={{ fontSize: 14, color: "#555", margin: "12px 0 6px" }}>2. Check the lines. Feet ordered; set the stain on anything MTTM is staining.</div>
+                      {mttmDraft.lines.length === 0 && <div style={{ fontSize: 14, color: "#999", padding: "4px 0" }}>No lines yet.</div>}
+                      {mttmDraft.lines.map((l, i) => {
+                        const set = patch => setMttmDraft({ ...mttmDraft, lines: mttmDraft.lines.map((x, j) => j === i ? { ...x, ...patch } : x) });
+                        return <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "5px 0", borderBottom: "1px solid #EEE" }}>
+                          <div style={{ flex: 1, minWidth: 180 }}><b>{mttmSkuName(l.sku)}</b> <span style={{ color: "#999", fontSize: 12 }}>{l.sku}</span></div>
+                          {stainPick(l.stain, st => set(mttmNormLine(l.sku.replace(/-WP$/, ""), st)))}
+                          <input value={l.feet} inputMode="numeric" onChange={e => set({ feet: e.target.value })} style={{ ...inp, width: 80, textAlign: "right" }} /><span style={{ fontSize: 13, color: "#777" }}>ft</span>
+                          <button onClick={() => setMttmDraft({ ...mttmDraft, lines: mttmDraft.lines.filter((x, j) => j !== i) })} style={{ ...grey, padding: "6px 10px" }}>✕</button>
+                        </div>;
+                      })}
+                      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                        {skuPick("", sku => { if (sku) setMttmDraft({ ...mttmDraft, lines: [...mttmDraft.lines, { ...mttmNormLine(sku, ""), feet: "" }] }); })}
+                      </div>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
+                        <span style={{ fontSize: 14, color: "#555" }}>3. Ordered on</span>
+                        <input type="date" value={mttmDraft.orderedDay} onChange={e => setMttmDraft({ ...mttmDraft, orderedDay: e.target.value })} style={inp} />
+                        <input value={mttmDraft.note} onChange={e => setMttmDraft({ ...mttmDraft, note: e.target.value })} placeholder="Note (optional)" style={{ ...inp, flex: 1, minWidth: 140 }} />
+                      </div>
+                      <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                        <button onClick={async () => {
+                          const lines = mergeLines(mttmDraft.lines).filter(l => l.feet > 0);
+                          if (!lines.length) { alert("Add at least one line with the feet ordered."); return; }
+                          if (!mttmDraft.orderedDay) { alert("Pick the date it was ordered."); return; }
+                          if (await saveOrder({ id: "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), orderedDay: mttmDraft.orderedDay, note: mttmDraft.note, lines, receivedAt: null })) setMttmDraft(null);
+                        }} style={{ ...btn, background: "#6DB344", border: "1px solid #6DB344", color: "#fff" }}>Save order</button>
+                        <button onClick={() => setMttmDraft(null)} style={grey}>Cancel</button>
+                      </div>
+                    </div>}
+                    {open.length === 0 && !mttmDraft && <div style={{ fontSize: 14, color: "#999", padding: "4px 2px 10px" }}>Nothing on order.</div>}
+                    {open.map(orderCard)}
+                    {got.length > 0 && <div style={{ fontSize: 13, fontWeight: 700, color: "#888", margin: "14px 2px 6px" }}>Arrived</div>}
+                    {got.map(orderCard)}
+                    <div style={{ fontSize: 13, color: "#777", margin: "10px 2px" }}>On hand starts from the last count and moves by itself: an order adds to it when you mark it arrived, and a job's trim comes off when the job goes on the rack, into the PF room, is prefinished, goes green to go or is completed. Recount any time by typing a new number. Jobs ticked as already stocked are not in Needed, so leave their trim out of the count.</div>
+                  </React.Fragment>;
+                })()}
               </div>}
               {mttmTab === "send" && <div>
               <div style={{ marginBottom: 26 }}>

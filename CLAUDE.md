@@ -88,7 +88,23 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   order: "don't want to spend too much money right now") is a two-page
   letter sheet: each item's feet needed in the next 4 weeks (ticked-as-
   stocked feet already taken out), a blank box for what is on hand and one
-  for the order, filled in by hand. On-hand counts are not stored anywhere.
+  for the order, filled in by hand.
+  The "Inventory" tab (Matt 2026-12-14: "whole point is to not order stuff
+  we have in inventory") keeps stock per item and finish, shared by all
+  devices in blob store `mttm-inventory` (`/api/mttm-inventory`,
+  `mttm-inventory.mts`; one blob per count and per order, never reset it).
+  On hand = the last count typed in + orders marked arrived since - trim
+  jobs have used since. "Used" is the joblist feed's `used` list
+  (`/api/trim-need?usedSince=<oldest count day>`): a job's footage comes off
+  on the first of rack, PF room, prefinish done, green to go, completed. To
+  order = needed in the next 6 weeks - on hand - on order. An order is
+  entered by uploading the order form purchasing (Nina) emails MTTM ("MTTM
+  RBA Order form.xlsx": SKU Name, ..., Amt to Order in linear feet, Notes;
+  `readXlsxGrid` + `mttmParseOrder`), by pasting rows or email text, or by
+  picking items; a stain named in Notes sets the finish, and it is checked
+  on screen before saving. "It arrived" moves an order into on hand. Not
+  built: reading the order email by itself (the app has no mailbox access;
+  same server-side email idea as package filing).
   MTTM takes about a month, so the next 2 weeks is a rack check (orange)
   and weeks 3 to 6 are the plan (green). Not counted at all (Matt 2026-12-09): jobs on the rack, in the PF room,
   prefinish done, or green to go. A job still past its date gets its own
@@ -96,8 +112,8 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   measured / measured, not written up / list on file but footage not
   linked); a job with no list anywhere has a "Start list" button that opens
   its installer package in the editor (`startFromPackage`, the same thing
-  the Truck Report does). Nobody ticks "trim here" on the joblist (0 of 167). Not built: on-hand
-  counts, spare-piece levels, reading old "Materials Checklist" PDFs (3
+  the Truck Report does). Nobody ticks "trim here" on the joblist (0 of 167). Not built:
+  spare-piece levels, reading old "Materials Checklist" PDFs (3
   open jobs). Under it is a queue: To send, Sent (`mttmSentAt` on the saved job; saving
   or resubmitting the job clears it), and every other submitted job with
   "+ Add to send" (sets the job to MTTM and tells the joblist with a no-PDF

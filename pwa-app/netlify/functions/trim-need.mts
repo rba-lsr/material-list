@@ -14,6 +14,9 @@ export default async (req: Request, context: Context) => {
   const q = new URL(req.url).searchParams;
   const params = new URLSearchParams();
   for (const k of ["back", "ahead"]) { const v = q.get(k); if (v && /^\d{1,3}$/.test(v)) params.set(k, v); }
+  // The inventory's count date: the joblist adds the trim jobs have used since.
+  const since = q.get("usedSince");
+  if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) params.set("usedSince", since);
   try {
     const upstream = await fetch(feed + (params.toString() ? "?" + params : ""), {
       headers: { Authorization: `Bearer ${key}` },
