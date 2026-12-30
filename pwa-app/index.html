@@ -943,7 +943,7 @@
       return [...(unit.manualMaterials || []).filter(m => m.description), ...others];
     }
 
-    function calcMaterials(unit, catalog) {
+    function calcBaseMaterials(unit, catalog) {
       const h = combineMeasurement(unit.heightWhole, unit.heightFrac);
       const w = combineMeasurement(unit.widthWhole, unit.widthFrac);
       const jd = combineMeasurement(unit.jambDepthWhole, unit.jambDepthFrac);
@@ -1129,6 +1129,68 @@
       }
 
       return materials;
+    }
+
+    // ─── EDITS MADE IN THE MATERIAL BOX (Matt 2026-12-30) ───
+    // unit.materialEdits = { swaps, held }.
+    //   swaps: "kind|species|item" as calculated -> { species, item }, or null
+    //     when the line was removed. Applied to the pieces, so cut lengths, the
+    //     detailed list, labels and the MTTM file all follow, and a size change
+    //     still recalculates.
+    //   held: "materialType|species|item" -> { base, lines: [{ stool, len, qty }] }
+    //     the typed board lengths and counts, used in place of the calculated
+    //     ones. base is what was calculated when it was edited, so a later size
+    //     change can be flagged; base "" is a board added on top.
+    const isStoolPiece = m => /Stool|Sill/.test(m.name || "");
+    const pieceKind = m => m.category === "Jamb" ? (isStoolPiece(m) ? "Stool" : "Jamb") : m.name.includes("Apron") ? "Apron" : m.category;
+    const pieceItem = m => (m.category === "Jamb" ? m.jambStock && m.jambStock.label : m.profile) || "";
+    const pieceKey = m => [pieceKind(m), m.species, pieceItem(m)].join("|");
+    const lineKind = l => l.stool ? "Stool" : l.materialType === "Jamb Extension" ? "Jamb" : l.materialType;
+    const lineSlot = l => [l.materialType, l.species, l.item].join("|");
+    const hasHeldBoards = u => Object.keys(u.materialEdits?.held || {}).length > 0;
+
+    // What a line of each kind can be changed to: [{ label, width }]
+    function materialOptions(kind, species, catalog) {
+      if (kind === "Jamb" || kind === "Stool") {
+        return species === "Basswood" ? BASSWOOD_STOCK_5_8 : kind === "Stool" ? [...STOOL_STOCK_3_4, ...STOOL_STOCK_5_4] : jambStockList(catalog);
+      }
+      if (kind === "Stop") return catalog?.stopProfiles?.length ? catalog.stopProfiles : STOP_PROFILES;
+      return catalog?.casingProfiles?.length ? catalog.casingProfiles : CASING_PROFILES;
+    }
+    function stockByLabel(kind, species, label, catalog) {
+      return materialOptions(kind, species, catalog).find(o => o.label === label) || findJambStock(label, catalog) || { label, width: null };
+    }
+
+    function calcMaterials(unit, catalog) {
+      const mats = calcBaseMaterials(unit, catalog);
+      const swaps = unit.materialEdits?.swaps;
+      if (!swaps || !Object.keys(swaps).length) return mats;
+      // Casing lengths include the casing's own width at each mitered end, and
+      // the stool and apron run past the casing, so a new width moves them too.
+      const widthChange = m => {
+        const to = swaps[pieceKey(m)];
+        return to && pieceKind(m) === "Casing" && m.width != null ? getProfileWidth(to.item, catalog) - m.width : 0;
+      };
+      const head = mats.find(m => pieceKind(m) === "Casing" && !m.name.includes("Side"));
+      const headChange = head ? widthChange(head) : 0;
+      const pictureFrame = unit.unitType === "Window" && unit.trimStyle === "Picture Frame";
+      return mats.filter(m => swaps[pieceKey(m)] !== null).map(m => {
+        const kind = pieceKind(m);
+        const to = swaps[pieceKey(m)];
+        const grow = kind === "Casing" ? widthChange(m) * (m.name.includes("Side") && !pictureFrame ? 1 : 2)
+          : kind === "Apron" || kind === "Stool" ? headChange * 2 : 0;
+        const out = { ...m, length: m.length + grow };
+        if (!to) return out;
+        out.species = to.species;
+        if (m.category === "Jamb") {
+          out.jambStock = stockByLabel(kind, to.species, to.item, catalog);
+          out.thickness = out.jambStock.thickness ?? m.thickness;
+        } else {
+          out.profile = to.item;
+          out.width = kind === "Stop" ? getStopProfileWidth(to.item, catalog) : getProfileWidth(to.item, catalog);
+        }
+        return out;
+      });
     }
 
     function emptyUnit(num) {
@@ -1674,12 +1736,14 @@
     // ─── BOARD OPTIMIZER ───
     // Groups cuts by material type + species + finish, then bin-packs into standard lengths
     function optimizeBoards(units, catalog, perUnit, boardWaste) {
-      // Per-unit mode: run optimizer separately for each unit, then combine
-      if (perUnit) {
+      // Per-unit mode: run optimizer separately for each unit, then combine.
+      // A unit with hand-set boards always stands alone; the rest still share.
+      if (perUnit || units.some(hasHeldBoards)) {
         let allBoards = [];
         const allWarnings = [];
-        units.forEach(unit => {
-          const result = optimizeBoards([unit], catalog, false, boardWaste);
+        const sets = perUnit ? units.map(u => [u]) : [units.filter(u => !hasHeldBoards(u)), ...units.filter(hasHeldBoards).map(u => [u])];
+        sets.forEach(set => {
+          const result = set.length === 1 && hasHeldBoards(set[0]) ? heldUnitBoards(set[0], catalog, boardWaste) : optimizeBoards(set, catalog, false, boardWaste);
           allBoards.push(...result.boards);
           allWarnings.push(...result.warnings);
         });
@@ -1779,6 +1843,7 @@
               material: `${group.species} ${group.profile || (group.jambStock && group.jambStock.label) || group.materialType}`,
               maxStock,
               needStock,
+              slot: [group.materialType, group.species, group.profile || (group.jambStock && group.jambStock.label) || ""].join("|"),
             });
             splicedBoards.push({
               stockLength: needStock,
@@ -1890,6 +1955,155 @@
       return { boards: allBoards, summary, warnings, STOCK_LABELS };
     }
 
+    const isStoolBoard = b => b.isStool ?? !!(b.cuts && b.cuts.some(c => /Stool|Sill/.test(c.cutName || "")));
+    // Boards as lines: [{ materialType, species, item, stool, len, qty }]
+    function boardLines(boards) {
+      return mergeLines(boards.map(b => ({
+        materialType: b.materialType, species: b.species, item: b.profile || (b.jambStock && b.jambStock.label) || "",
+        stool: isStoolBoard(b), len: b.stockLength, qty: 1,
+      })));
+    }
+    function mergeLines(lines) {
+      const by = {};
+      lines.forEach(l => {
+        const k = [lineSlot(l), l.stool, l.len].join("|");
+        if (by[k]) by[k].qty += l.qty; else by[k] = { ...l };
+      });
+      return Object.values(by).sort((a, b) => b.len - a.len || a.stool - b.stool);
+    }
+    const linesSig = lines => mergeLines(lines).map(l => l.qty + "x" + l.len + (l.stool ? "s" : "")).join(",");
+    const calculatedLines = (unit, catalog, boardWaste, swaps) =>
+      boardLines(optimizeBoards([{ ...unit, materialEdits: { swaps } }], catalog, false, boardWaste).boards);
+
+    // One unit's boards with its hand-set lengths and counts in place. The cuts
+    // are laid back onto those boards; one that fits nowhere stays on the list
+    // marked noBoard so its label and cut are not lost.
+    function heldUnitBoards(unit, catalog, boardWaste) {
+      const { swaps, held } = unit.materialEdits;
+      const auto = optimizeBoards([{ ...unit, materialEdits: { swaps } }], catalog, false, boardWaste);
+      if (isStormDoor(unit) || !isUnitComplete(unit)) return auto;
+      const KERF = 0.125;
+      const source = unit.label + (unit.location ? " (" + unit.location + ")" : "");
+      const slotOf = b => lineSlot(boardLines([b])[0]);
+      let boards = auto.boards, warnings = auto.warnings;
+      Object.entries(held).forEach(([slot, h]) => {
+        const mine = boards.filter(b => slotOf(b) === slot);
+        if (h.base && !mine.length) return; // that material is no longer on the unit: see materialEditNotes
+        const [materialType, species, item] = slot.split("|");
+        const isJamb = materialType === "Jamb Extension";
+        const lens = getAvailableLengthsForItem(catalog, species, isJamb ? "jambStock" : materialType === "Stop" ? "stopProfiles" : "casingProfiles", item);
+        const fresh = () => h.lines.flatMap(l => Array.from({ length: l.qty }, () => ({
+          materialType, species, finish: unit.finish || "",
+          profile: isJamb ? null : item,
+          jambStock: isJamb ? (mine[0]?.jambStock || stockByLabel(l.stool ? "Stool" : "Jamb", species, item, catalog)) : null,
+          width: mine[0]?.width ?? null, thickness: mine[0]?.thickness ?? null,
+          stockLength: l.len, isStool: l.stool, cuts: [], left: l.len, oversize: l.len > Math.max(...lens),
+        })));
+        const put = (b, c) => { b.left -= c.length + (b.cuts.length ? KERF : 0); b.cuts.push(c); };
+        const pack = keepLayout => {
+          const made = fresh();
+          const loose = [];
+          (h.base ? mine : []).forEach(b => {
+            const same = keepLayout && made.find(x => !x.cuts.length && x.stockLength === b.stockLength && x.isStool === isStoolBoard(b));
+            if (same) b.cuts.forEach(c => put(same, c)); else loose.push(...b.cuts);
+          });
+          const noBoard = [];
+          loose.sort((a, b) => b.length - a.length).forEach(c => {
+            const stool = /Stool|Sill/.test(c.cutName);
+            const fit = made.filter(b => b.left - (b.cuts.length ? KERF : 0) >= c.length)
+              .sort((a, b) => (b.isStool === stool) - (a.isStool === stool) || a.left - b.left)[0];
+            if (fit) put(fit, c); else noBoard.push({ ...c, noBoard: true });
+          });
+          return { made, noBoard };
+        };
+        let best = pack(true);
+        if (best.noBoard.length) { const again = pack(false); if (again.noBoard.length < best.noBoard.length) best = again; }
+        best.made.forEach(b => {
+          b.remaining = Math.max(0, b.left - (boardWaste ?? 5));
+          delete b.left;
+          if (!b.cuts.length) { b.isExtra = true; b.extraNote = source; }
+        });
+        if (best.made.length) best.made[best.made.length - 1].cuts.push(...best.noBoard);
+        if (h.base) {
+          boards = boards.filter(b => !mine.includes(b));
+          warnings = warnings.filter(w => w.slot !== slot || h.lines.some(l => l.len > w.maxStock));
+        }
+        boards = [...boards, ...best.made];
+      });
+      boards.forEach(b => { b.unitSource = source; });
+      return { ...auto, boards, warnings };
+    }
+
+    // Edits that need a second look because the unit changed after they were made:
+    // [{ type: "stale" | "gone", part: "held" | "swaps", key, text }]
+    function materialEditNotes(unit, catalog, boardWaste) {
+      const { swaps = {}, held = {} } = unit.materialEdits || {};
+      if ((!Object.keys(swaps).length && !Object.keys(held).length) || isStormDoor(unit) || !isUnitComplete(unit)) return [];
+      const name = key => { const [kind, species, item] = key.split("|"); return species + " " + (item || kind); };
+      const pieces = new Set(calcBaseMaterials(unit, catalog).map(pieceKey));
+      const notes = Object.keys(swaps).filter(k => !pieces.has(k))
+        .map(key => ({ type: "gone", part: "swaps", key, text: `The change to ${name(key)} is no longer used. That material is not on this unit now.` }));
+      const auto = calculatedLines(unit, catalog, boardWaste, swaps);
+      Object.entries(held).forEach(([key, h]) => {
+        if (!h.base) return;
+        const now = auto.filter(l => lineSlot(l) === key);
+        if (!now.length) notes.push({ type: "gone", part: "held", key, text: `The count set for ${name(key)} is no longer used. That material is not on this unit now.` });
+        else if (linesSig(now) !== h.base && linesSig(now) !== linesSig(h.lines)) notes.push({ type: "stale", part: "held", key, text: `${name(key)}: the size or trim changed after this was edited. Calculated now: ${now.map(l => l.qty + " × " + formatStockLabel(l.len)).join(", ")}.` });
+      });
+      return notes;
+    }
+
+    // Save one edit from the material box and return the new materialEdits (null
+    // when nothing is left edited). No line = add a board; no draft = remove the
+    // line. A new species or size applies to every length of that board on the
+    // unit; draft.touched says the length or count was set by hand.
+    function editMaterialLine(unit, catalog, boardWaste, line, draft) {
+      const swaps = { ...(unit.materialEdits?.swaps || {}) };
+      const held = { ...(unit.materialEdits?.held || {}) };
+      const now = boardLines(optimizeBoards([unit], catalog, false, boardWaste).boards);
+      const inSlot = slot => now.filter(l => lineSlot(l) === slot);
+      const pending = {}; // slot -> lines to hold
+      if (!line) {
+        pending[lineSlot(draft)] = [...inSlot(lineSlot(draft)), draft];
+      } else {
+        const slot = lineSlot(line);
+        const wasHeld = !!held[slot];
+        const others = inSlot(slot).filter(l => l.stool !== line.stool);
+        const rest = inSlot(slot).filter(l => l.stool === line.stool && l.len !== line.len);
+        // Calculated pieces that are this material right now
+        const keys = [...new Set(calcBaseMaterials(unit, catalog).filter(m => {
+          const to = swaps[pieceKey(m)];
+          return to !== null && [pieceKind(m), to ? to.species : m.species, to ? to.item : pieceItem(m)].join("|") === [lineKind(line), line.species, line.item].join("|");
+        }).map(pieceKey))];
+        if (draft && lineSlot(draft) === slot) {
+          pending[slot] = [...others, ...rest, draft];
+        } else if (!keys.length) { // a board that was only ever added by hand
+          pending[slot] = [...others, ...rest];
+          if (draft) pending[lineSlot(draft)] = [...inSlot(lineSlot(draft)), draft];
+        } else if (!draft && rest.length) {
+          pending[slot] = [...others, ...rest];
+        } else {
+          keys.forEach(k => {
+            if (!draft) swaps[k] = null;
+            else if (k === [lineKind(line), draft.species, draft.item].join("|")) delete swaps[k];
+            else swaps[k] = { species: draft.species, item: draft.item };
+          });
+          delete held[slot];
+          if (wasHeld && others.length) pending[slot] = others;
+          if (draft && (draft.touched || wasHeld || held[lineSlot(draft)])) {
+            pending[lineSlot(draft)] = [...inSlot(lineSlot(draft)), ...[...rest, draft].map(l => ({ ...l, species: draft.species, item: draft.item }))];
+          }
+        }
+      }
+      const auto = calculatedLines(unit, catalog, boardWaste, swaps);
+      Object.entries(pending).forEach(([slot, lines]) => {
+        const base = linesSig(auto.filter(l => lineSlot(l) === slot));
+        if (linesSig(lines) === base) delete held[slot];
+        else held[slot] = { base, lines: mergeLines(lines).map(({ stool, len, qty }) => ({ stool, len, qty })) };
+      });
+      return Object.keys(swaps).length || Object.keys(held).length ? { swaps, held } : null;
+    }
+
     // Normalize the job's extra boards into the same shape optimizeBoards emits, so
     // they can be aggregated alongside unit boards (shared by checklist + Board Summary).
     function normalizeExtraBoards(extraBoards, units, catalog) {
@@ -1957,7 +2171,7 @@
     function aggregateBoardGroups(boards, STOCK_LABELS, showFinish) {
       const boardGroups = {};
       boards.forEach(board => {
-        const isStool = board.cuts && board.cuts.some(c => c.cutName && (c.cutName.includes("Stool") || c.cutName.includes("Sill")));
+        const isStool = isStoolBoard(board);
         const isJamb = board.materialType === "Jamb Extension" && !isStool;
         const isApron = board.materialType === "Apron";
         const finishTag = (showFinish && board.finish ? ` — ${board.finish}` : "") + (board.oversize ? " ★ HARD TO SOURCE" : "");
@@ -1984,7 +2198,7 @@
           cat = `${board.species.toUpperCase()} CASING`;
         }
         const key = cat + "|" + label;
-        if (!boardGroups[key]) boardGroups[key] = { category: cat, description: label, quantity: 0, length: STOCK_LABELS[board.stockLength], unitKeys: new Set(), oversize: !!board.oversize };
+        if (!boardGroups[key]) boardGroups[key] = { category: cat, description: label, quantity: 0, length: STOCK_LABELS[board.stockLength], unitKeys: new Set(), oversize: !!board.oversize, line: boardLines([board])[0] };
         boardGroups[key].quantity++;
         // Union of units whose cuts landed on any board merged into this group —
         // used to flag boards shared across units in whole-job optimization mode.
@@ -2040,7 +2254,7 @@
       const { boards, STOCK_LABELS } = optimizeBoards(units, catalog, false, boardWaste);
       const byUnit = {};
       boards.forEach(board => {
-        const keys = [...new Set((board.cuts || []).map(c => c.source))];
+        const keys = board.unitSource ? [board.unitSource] : [...new Set((board.cuts || []).map(c => c.source))];
         board._unitKeys = keys;
         keys.forEach(k => { (byUnit[k] = byUnit[k] || []).push(board); });
       });
@@ -2193,7 +2407,7 @@
       return "other";
     }
     function boardFilterKey(board) { // optimizer board
-      const isStool = board.cuts && board.cuts.some(c => c.cutName && (c.cutName.includes("Stool") || c.cutName.includes("Sill")));
+      const isStool = isStoolBoard(board);
       if (board.materialType === "Jamb Extension") return isStool ? "stool" : "jamb";
       if (board.materialType === "Apron") return "apron";
       if (board.materialType === "Stop") return "stop";
@@ -2534,7 +2748,7 @@
                     {board.cuts.length === 0
                       ? <span style={{ color: "#bbb" }}>—</span>
                       : board.cuts.map((c, j) => (
-                          <span key={j}>{j > 0 && ", "}{toFraction(c.rawLength)}" — {c.source}</span>
+                          <span key={j}>{j > 0 && ", "}{toFraction(c.rawLength)}" — {c.source}{c.noBoard ? " (NO BOARD FOR THIS)" : ""}</span>
                         ))}
                   </td>
                   <td style={{ textAlign: "center", padding: "6px 8px", color: board.remaining > 24 ? "#c0392b" : "#888" }}>
@@ -2544,6 +2758,160 @@
               ))}
             </tbody>
           </table>
+        </div>
+      );
+    }
+
+    // The unit's Boards / Material box. Tap a line to change the board, length or
+    // count, or remove it. Lines changed by hand are orange.
+    function MaterialBox({ unit, catalog, boardWaste, onChange }) {
+      const [open, setOpen] = useState(null); // { line, draft }; line null while adding
+      const { swaps = {}, held = {} } = unit.materialEdits || {};
+      const { boards, STOCK_LABELS } = optimizeBoards([unit], catalog, false, boardWaste);
+      const groups = aggregateBoardGroups(boards, STOCK_LABELS, false);
+      const noBoard = boards.flatMap(b => (b.cuts || []).filter(c => c.noBoard));
+      const notes = materialEditNotes(unit, catalog, boardWaste);
+      const pieces = calcBaseMaterials(unit, catalog);
+      const removed = [...new Set(pieces.map(pieceKey))].filter(k => swaps[k] === null);
+      const swappedTo = new Set(pieces.filter(m => swaps[pieceKey(m)]).map(m => [pieceKind(m), swaps[pieceKey(m)].species, swaps[pieceKey(m)].item].join("|")));
+      const isEdited = l => !!held[lineSlot(l)] || swappedTo.has([lineKind(l), l.species, l.item].join("|"));
+      const drop = (part, key) => {
+        const next = { swaps: { ...swaps }, held: { ...held } };
+        delete next[part][key];
+        onChange(Object.keys(next.swaps).length || Object.keys(next.held).length ? next : null);
+        setOpen(null);
+      };
+      const save = (line, draft) => { onChange(editMaterialLine(unit, catalog, boardWaste, line, draft)); setOpen(null); };
+      const lengthsFor = d => getAvailableLengthsForItem(catalog, d.species, d.materialType === "Jamb Extension" ? "jambStock" : d.materialType === "Stop" ? "stopProfiles" : "casingProfiles", d.item).sort((a, b) => a - b);
+      // Keep the size and length sensible when the species, type or board changes
+      const settle = d => {
+        const opts = materialOptions(lineKind(d), d.species, catalog);
+        if (!opts.some(o => o.label === d.item)) {
+          const w = stockByLabel(lineKind(d), d.species, d.item, catalog).width ?? BASSWOOD_STOCK_5_8.find(o => o.label === d.item)?.width ?? 0;
+          d = { ...d, item: (opts.find(o => o.width >= w) || opts[opts.length - 1]).label };
+        }
+        const lens = lengthsFor(d);
+        return lens.includes(d.len) ? d : { ...d, len: lens.find(l => l >= d.len) || lens[lens.length - 1] };
+      };
+      const f = { width: "100%", padding: "9px 8px", border: "1px solid #ddd", borderRadius: 6, fontSize: 15, background: "#fff", boxSizing: "border-box" };
+      const fl = { fontSize: 11, fontWeight: 700, color: "#666", marginBottom: 3, display: "block" };
+      const btn = { padding: "9px 14px", borderRadius: 6, fontSize: 13, fontWeight: 700, cursor: "pointer", border: "1px solid #ddd", background: "#fff", color: "#555" };
+      const small = { ...btn, padding: "6px 10px", fontSize: 12 };
+
+      const form = () => {
+        const { line, draft: d } = open;
+        const set = (patch, resettle) => setOpen({ line, draft: resettle ? settle({ ...d, ...patch }) : { ...d, ...patch } });
+        const opts = materialOptions(lineKind(d), d.species, catalog);
+        const lens = [...new Set([...lengthsFor(d), d.len])].sort((a, b) => a - b);
+        const manyLengths = line && groups.filter(g => lineSlot(g.line) === lineSlot(line) && g.line.stool === line.stool).length > 1;
+        return (
+          <div style={{ padding: 12, background: "#fff8ef", borderTop: "1px solid #f0d9bd" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
+              {!line && (
+                <div><label style={fl}>Type</label>
+                  <select aria-label="Board type" style={f} value={lineKind(d)} onChange={e => {
+                    const k = e.target.value;
+                    const jamb = k === "Jamb" || k === "Stool";
+                    const species = jamb ? (unit.jambSpecies || unit.species) : unit.species;
+                    set({ materialType: jamb ? "Jamb Extension" : k, stool: k === "Stool", species, item: k === "Casing" || k === "Apron" ? unit.casingProfile : "" }, true);
+                  }}>{["Jamb", "Stool", "Casing", "Apron", "Stop"].map(k => <option key={k}>{k}</option>)}</select></div>
+              )}
+              <div><label style={fl}>Species</label>
+                <select aria-label="Species" style={f} value={d.species} onChange={e => set({ species: e.target.value }, true)}>
+                  {[...new Set([...SPECIES, d.species])].map(x => <option key={x}>{x}</option>)}</select></div>
+              <div><label style={fl}>Board</label>
+                <select aria-label="Board" style={f} value={d.item} onChange={e => set({ item: e.target.value }, true)}>
+                  {!opts.some(o => o.label === d.item) && <option value={d.item}>{d.item}</option>}
+                  {opts.map(o => <option key={o.label} value={o.label}>{o.label}</option>)}</select></div>
+              <div><label style={fl}>Length</label>
+                <select aria-label="Length" style={f} value={d.len} onChange={e => set({ len: Number(e.target.value), touched: true })}>
+                  {lens.map(l => <option key={l} value={l}>{STOCK_LABELS[l]}</option>)}</select></div>
+              <div><label style={fl}>Qty</label><QtyStepper value={d.qty} onChange={qty => set({ qty, touched: true })} /></div>
+            </div>
+            {manyLengths && <div style={{ fontSize: 12, color: "#777", marginTop: 8 }}>A new species or board changes every length of this board on this unit.</div>}
+            <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+              <button onClick={() => save(line, d)} style={{ ...btn, background: "#6DB344", borderColor: "#6DB344", color: "#fff" }}>{line ? "Done" : "Add board"}</button>
+              <button onClick={() => setOpen(null)} style={btn}>Cancel</button>
+              {line && <button onClick={() => save(line, null)} style={{ ...btn, color: "#c0392b", marginLeft: "auto" }}>Remove line</button>}
+            </div>
+          </div>
+        );
+      };
+      const sameLine = (a, b) => a && b && lineSlot(a) === lineSlot(b) && a.stool === b.stool && a.len === b.len;
+      const th = { textAlign: "left", padding: "6px 10px", fontWeight: 700, color: "#6DB344", fontSize: 11 };
+      const catTd = { padding: "10px", fontSize: 11, fontWeight: 600, color: "#777", textTransform: "uppercase", letterSpacing: 0.4 };
+
+      return (
+        <div style={{ marginTop: 14, borderRadius: 8, border: "1px solid #E8E8E8", overflow: "hidden" }}>
+          <div style={{ padding: "7px 12px", background: "rgba(109,179,68,0.08)", fontSize: 11, fontWeight: 700, color: "#6DB344", letterSpacing: 1, textTransform: "uppercase", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            Boards / Material
+            <span style={{ fontWeight: 500, color: "#777", letterSpacing: 0, textTransform: "none" }}>Tap a line to change it</span>
+          </div>
+          {notes.map(n => (
+            <div key={n.part + n.key} style={{ padding: "8px 12px", background: "#fdf0e3", borderTop: "1px solid #f0d9bd", fontSize: 13, color: "#8a4208" }}>
+              <div>{n.text}</div>
+              <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                {n.type === "stale" && <button style={small} onClick={() => {
+                  const base = linesSig(calculatedLines(unit, catalog, boardWaste, swaps).filter(l => lineSlot(l) === n.key));
+                  onChange({ swaps, held: { ...held, [n.key]: { ...held[n.key], base } } });
+                }}>Keep mine</button>}
+                <button style={small} onClick={() => drop(n.part, n.key)}>{n.type === "stale" ? "Use calculated" : "Clear"}</button>
+              </div>
+            </div>
+          ))}
+          {noBoard.length > 0 && (
+            <div style={{ padding: "8px 12px", background: "#fdf0e3", borderTop: "1px solid #f0d9bd", fontSize: 13, color: "#8a4208" }}>
+              These boards are short for: {noBoard.map(c => `${c.cutName} ${toFraction(c.rawLength)}"`).join(", ")}
+            </div>
+          )}
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: "#F5F5F4" }}>
+                <th style={th}>Category</th>
+                <th style={th}>Board / Material</th>
+                <th style={{ ...th, textAlign: "center", padding: "6px 6px", color: "#5A9637" }}>Qty</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((g, j) => {
+                const line = { ...g.line, qty: g.quantity };
+                const edited = isEdited(line);
+                const isOpen = open && sameLine(open.line, line);
+                return (
+                  <React.Fragment key={g.category + g.description}>
+                    <tr onClick={() => setOpen(isOpen ? null : { line, draft: line })} style={{ borderTop: "1px solid #e4ede0", background: edited ? "#fff3e4" : j % 2 ? "#fafcf8" : "#fff", cursor: "pointer" }}>
+                      <td style={catTd}>{g.category}</td>
+                      <td style={{ padding: "10px", fontWeight: 600, color: edited ? "#c05f0e" : undefined }}>{g.description}{edited && <span style={{ fontSize: 11, fontWeight: 500 }}> (edited)</span>}</td>
+                      <td style={{ textAlign: "center", padding: "10px 6px", fontWeight: 700, color: edited ? "#c05f0e" : "#6DB344" }}>{g.quantity}</td>
+                    </tr>
+                    {isOpen && <tr><td colSpan={3} style={{ padding: 0 }}>{form()}</td></tr>}
+                  </React.Fragment>
+                );
+              })}
+              {removed.map(k => {
+                const [kind, species, item] = k.split("|");
+                return (
+                  <tr key={k} style={{ borderTop: "1px solid #e4ede0", background: "#fff3e4" }}>
+                    <td style={catTd}>{kind}</td>
+                    <td style={{ padding: "10px", color: "#999" }}><s>{species} {item}</s> removed</td>
+                    <td style={{ textAlign: "center", padding: "6px" }}><button style={small} onClick={() => drop("swaps", k)}>Put back</button></td>
+                  </tr>
+                );
+              })}
+              {unitExtras(unit).map((m, j) => (
+                <tr key={"e" + j} style={{ borderTop: "1px solid #e4ede0", background: "#fff8ef" }}>
+                  <td style={{ padding: "7px 10px", fontSize: 11, fontWeight: 700, color: "#e67e22", textTransform: "uppercase" }}>Extra</td>
+                  <td style={{ padding: "7px 10px", fontWeight: 600 }}>{m.description}</td>
+                  <td style={{ textAlign: "center", padding: "7px 6px", fontWeight: 700, color: "#6DB344" }}>{m.qty || 1}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {open && !open.line && form()}
+          <div style={{ display: "flex", gap: 8, padding: "8px 10px", borderTop: "1px solid #e4ede0" }}>
+            {!(open && !open.line) && <button style={small} onClick={() => setOpen({ line: null, draft: settle({ materialType: "Jamb Extension", stool: false, species: unit.jambSpecies || unit.species, item: "", len: 120, qty: 1, touched: true }) })}>+ Add a board</button>}
+            {unit.materialEdits && <button style={{ ...small, color: "#c0392b", marginLeft: "auto" }} onClick={() => { if (window.confirm("Undo every change in this box and go back to the calculated material?")) { onChange(null); setOpen(null); } }}>Reset to calculated</button>}
+          </div>
         </div>
       );
     }
@@ -3429,7 +3797,7 @@
           drawBcHeader();
 
           numbered.forEach(({ b: board, num }, i) => {
-            const cutsStr = (board.cuts || []).map(c => `${toFraction(c.rawLength)}" — ${c.source}`).join(", ") || "—";
+            const cutsStr = (board.cuts || []).map(c => `${toFraction(c.rawLength)}" — ${c.source}${c.noBoard ? " (NO BOARD FOR THIS)" : ""}`).join(", ") || "—";
             const cutsCol = bCols.find(c => c.key === "cuts");
             const cutsLines = pdf.splitTextToSize(cutsStr, cutsCol.w - 2);
             const typeStr = `${board.species} ${board.materialType}`
@@ -3869,6 +4237,11 @@
         Object.entries(oversize).forEach(([txt, n]) => {
           rows.push({ category: "NOTE", description: n > 1 ? `${txt} (×${n})` : txt, quantity: "", isNote: true });
         });
+
+        // Boards edited by hand on a unit that changed afterwards
+        units.forEach(u => materialEditNotes(u, catalog, offsets.boardWaste).forEach(n => {
+          rows.push({ category: "NOTE", description: `CHECK ${u.label || "?"} — ${n.text}`, quantity: "", isNote: true });
+        }));
 
         // Coil / extra materials first — unit-attached manual materials are
         // summed across all units so the job total reflects real quantities
@@ -7441,6 +7814,11 @@
                           <span style={{ fontSize: 12, color: "#888", marginLeft: 8 }}>
                             {unit.unitType}{complete ? ` • ${toFraction(combineMeasurement(unit.widthWhole, unit.widthFrac))}" × ${toFraction(combineMeasurement(unit.heightWhole, unit.heightFrac))}"` : ""}
                           </span>
+                          {unit.materialEdits && (
+                            <span style={{ fontSize: 11, fontWeight: 700, color: "#c05f0e", marginLeft: 8 }}>
+                              {materialEditNotes(unit, catalog, offsets.boardWaste).length ? "⚠ Check edited material" : "Material edited"}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <span style={{ fontSize: 16, color: "#999", transition: "transform 0.2s", transform: expanded ? "rotate(180deg)" : "none" }}>▾</span>
@@ -7695,48 +8073,13 @@
                           const jambWidth = toFraction(jambMats[0].width);
                           return (
                             <div style={{ marginTop: 10, padding: "6px 10px", background: "#f5f9f2", borderRadius: 6, fontSize: 12, color: "#5a7a48", display: "flex", alignItems: "center", gap: 6 }}>
-                              <span style={{ fontWeight: 700 }}>Jamb:</span> {unit.jambSpecies || unit.species} {jambStockLabel} @ {jambWidth}"
+                              <span style={{ fontWeight: 700 }}>Jamb:</span> {jambMats[0].species} {jambStockLabel} @ {jambWidth}"
                             </div>
                           );
                         })()}
 
                         {/* Live Boards / Material (aggregated stock, not individual cuts) */}
-                        {complete && (() => {
-                          const boardGroups = unitBoardGroups(unit, catalog, offsets.boardWaste, false);
-                          return (
-                          <div style={{ marginTop: 14, borderRadius: 8, border: "1px solid #E8E8E8", overflow: "hidden" }}>
-                            <div style={{ padding: "7px 12px", background: "rgba(109,179,68,0.08)", fontSize: 11, fontWeight: 700, color: "#6DB344", letterSpacing: 1, textTransform: "uppercase" }}>
-                              Boards / Material
-                            </div>
-                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                              <thead>
-                                <tr style={{ background: "#F5F5F4" }}>
-                                  <th style={{ textAlign: "left", padding: "6px 10px", fontWeight: 700, color: "#6DB344", fontSize: 11 }}>Category</th>
-                                  <th style={{ textAlign: "left", padding: "6px 10px", fontWeight: 700, color: "#6DB344", fontSize: 11 }}>Board / Material</th>
-                                  <th style={{ textAlign: "center", padding: "6px 6px", fontWeight: 700, color: "#5A9637", fontSize: 11 }}>Qty</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {boardGroups.map((g, j) => (
-                                  <tr key={j} style={{ borderTop: "1px solid #e4ede0", background: j % 2 ? "#fafcf8" : "#fff" }}>
-                                    <td style={{ padding: "7px 10px", fontSize: 11, fontWeight: 600, color: "#777", textTransform: "uppercase", letterSpacing: 0.4 }}>{g.category}</td>
-                                    <td style={{ padding: "7px 10px", fontWeight: 600 }}>{g.description}</td>
-                                    <td style={{ textAlign: "center", padding: "7px 6px", fontWeight: 700, color: "#6DB344" }}>{g.quantity}</td>
-                                  </tr>
-                                ))}
-                                {unitExtras(unit).map((m, j) => (
-                                  <tr key={"e" + j} style={{ borderTop: "1px solid #e4ede0", background: "#fff8ef" }}>
-                                    <td style={{ padding: "7px 10px", fontSize: 11, fontWeight: 700, color: "#e67e22", textTransform: "uppercase" }}>Extra</td>
-                                    <td style={{ padding: "7px 10px", fontWeight: 600 }}>{m.description}</td>
-                                    <td style={{ textAlign: "center", padding: "7px 6px", fontWeight: 700, color: "#6DB344" }}>{m.qty || 1}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                          );
-                        })()}
-
+                        {complete && <MaterialBox unit={unit} catalog={catalog} boardWaste={offsets.boardWaste} onChange={v => updateUnit(idx, "materialEdits", v)} />}
 
                         {/* Custom Trim Pieces */}
                         {job.customTrimMode && (

@@ -39,6 +39,19 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   the board footage sent to the joblist, and not in the MTTM file. Each unit
   has `notes`, printed under its header on the summary and the detailed list;
   Duplicate does not copy them.
+- Editing in the Boards / Material box (Matt 2026-12-30, "Yes, build it"): tap a
+  line on a unit to change species, board, length or qty, remove it, or add a
+  board. Saved as `unit.materialEdits = { swaps, held }`. A new species or board
+  is a `swap` on the pieces (`calcMaterials`, which wraps `calcBaseMaterials`),
+  so cut lengths, labels and the MTTM file follow and it keeps recalculating
+  with the size. It changes every length of that board on the unit; jambs and
+  stool are separate. A typed length or qty is `held` (`heldUnitBoards`, called
+  from `optimizeBoards`) and stays put. If the calculated boards change after
+  that, the box, the unit's header and the checklist (a CHECK note) say so,
+  with Keep mine / Use calculated. A unit with held boards does not share
+  boards with other units in whole-job mode. A cut with no board left is marked
+  `noBoard`, never dropped. Custom Trim Overrides still work and apply first;
+  they are the way to change only the side or only the head piece.
 - Outside precutter (started 2026-12-08, not final): a vendor may cut our
   jambs and trim to length. Job options has "Who precuts the trim?": MTTM (all
   jambs + trim) / MTTM, part of it (tick Jambs, Casing, Aprons, Stops) / Us.
