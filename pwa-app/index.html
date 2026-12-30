@@ -926,6 +926,23 @@
       return { jobInfo, units };
     }
 
+    const ALL_JAMBS = "All Jambs";
+    const isJambPiece = piece => /Jamb|Stool|Sill/.test(piece || "");
+    // Extra material on one unit: the typed-in extras plus any "Other" from the
+    // trim overrides (Matt 2026-12-30: Other is just added material, never
+    // casing). Listed as written with its own qty; not cut from stock boards.
+    function unitExtras(unit) {
+      const others = (unit.customTrimPieces || [])
+        .filter(p => p.piece === "Other" && (p.profile || "").trim())
+        .map(p => ({
+          // Older ones could pick a species, profile and board length
+          description: (p.customProfile ? "" : (p.species || unit.species) + " ") + p.profile.trim()
+            + (p.stockLengths && p.stockLengths.length ? " - " + p.stockLengths.map(formatStockLabel).join(" or ") : ""),
+          qty: p.qty || 1,
+        }));
+      return [...(unit.manualMaterials || []).filter(m => m.description), ...others];
+    }
+
     function calcMaterials(unit, catalog) {
       const h = combineMeasurement(unit.heightWhole, unit.heightFrac);
       const w = combineMeasurement(unit.widthWhole, unit.widthFrac);
@@ -1052,28 +1069,41 @@
         // horizontal top piece — treat them as aliases so an override replaces the
         // auto-generated piece instead of being added as a duplicate.
         const HEAD_CASING_ALIASES = ["Head Casing", "Top Casing"];
+        // A typed-in size has no known width; it is kept as the name to pull.
+        const pickedJambStock = ctp => ctp.customProfile
+          ? (ctp.profile ? { label: ctp.profile, width: null } : null)
+          : findJambStock(ctp.profile, catalog);
+        // "All Jambs" swaps the board on every jamb piece (not the stool) and
+        // keeps their counts and cut lengths. It goes first so an override for
+        // one jamb piece still wins on that piece.
+        unit.customTrimPieces.filter(ctp => ctp.piece === ALL_JAMBS).forEach(ctp => {
+          materials.forEach(m => {
+            if (m.category !== "Jamb" || m.name.includes("Stool")) return;
+            m.species = ctp.species || m.species;
+            m.jambStock = pickedJambStock(ctp) || m.jambStock;
+            if (m.species === "Basswood" && m.jambStock.width != null) m.jambStock = basswoodStockFor(m.jambStock.width);
+            m.thickness = ctp.thickness ? parseFloat(ctp.thickness) : (m.species === "Basswood" ? 0.625 : (m.jambStock.thickness ?? m.thickness));
+            if (ctp.stockLengths && ctp.stockLengths.length) m.stockLengths = ctp.stockLengths;
+          });
+        });
         unit.customTrimPieces.forEach(ctp => {
+          // "Other" is extra material, not a trim piece: see unitExtras
+          if (ctp.piece === "Other" || ctp.piece === ALL_JAMBS) return;
           // Find and replace matching piece, or add as new
           const aliases = HEAD_CASING_ALIASES.includes(ctp.piece) ? HEAD_CASING_ALIASES : [ctp.piece];
-          // "Other" is a free-form catch-all, so each one is its own line item.
-          // Never match an existing material — otherwise a second "Other" would
-          // find the first and overwrite it instead of adding alongside it.
-          const isOther = ctp.piece === "Other";
-          const matchIdx = isOther ? -1 : materials.findIndex(m => aliases.includes(m.name));
-          const isJamb = ctp.piece.includes("Jamb") || ctp.piece.includes("Stool") || ctp.piece.includes("Sill");
+          const matchIdx = materials.findIndex(m => aliases.includes(m.name));
+          const isJamb = isJambPiece(ctp.piece);
           // Resolve the selected profile explicitly: jamb-stock labels for jamb/stool
           // pieces, then casing, then stop profiles. (getProfileWidth alone always
           // falls back to a number, which made the stop lookup unreachable and
           // silently ignored a picked jamb stock like "3/4x10".)
-          const jambStockOverride = isJamb ? findJambStock(ctp.profile, catalog) : null;
+          const jambStockOverride = isJamb ? pickedJambStock(ctp) : null;
           const casingMatch = catalog?.casingProfiles?.find(p => p.label === ctp.profile) || CASING_PROFILES.find(p => p.label === ctp.profile);
           const stopMatch = catalog?.stopProfiles?.find(p => p.label === ctp.profile) || STOP_PROFILES.find(p => p.label === ctp.profile);
           const profileWidth = jambStockOverride?.width ?? casingMatch?.width ?? stopMatch?.width ?? 3.5;
           const explicitThickness = ctp.thickness ? parseFloat(ctp.thickness) : null;
           const override = {
-            // Name an "Other" after its profile so several of them stay tellable
-            // apart on the report instead of all reading "Other".
-            name: isOther && ctp.profile ? ctp.profile : ctp.piece,
+            name: ctp.piece,
             qty: ctp.qty || 1,
             length: matchIdx >= 0 ? materials[matchIdx].length : (ctp.piece.includes("Side") ? h : w),
             // Custom (typed) profile — width is unknown, so leave it blank rather than guess
@@ -1126,6 +1156,7 @@
         stopProfile: "1x4 Stop",
         customTrimPieces: [],
         manualMaterials: [],
+        notes: "",
       };
     }
 
@@ -1884,8 +1915,7 @@
     // truth when the same description also exists at the job level.
     function mergedExtraMaterials(extraMaterials, units) {
       const unitTotals = {};
-      (units || []).forEach(u => (u.manualMaterials || []).forEach(mm => {
-        if (!mm.description) return;
+      (units || []).forEach(u => unitExtras(u).forEach(mm => {
         unitTotals[mm.description] = (unitTotals[mm.description] || 0) + (mm.qty || 1);
       }));
       // Sum duplicate job-level rows by description (each dupe would otherwise
@@ -2518,6 +2548,10 @@
       );
     }
 
+    function UnitNote({ text }) {
+      return <div style={{ padding: "6px 12px", background: "#fdf0e3", fontSize: 13, color: "#1a1a1a", whiteSpace: "pre-wrap" }}><strong>Note:</strong> {text}</div>;
+    }
+
     function BoardSummary({ units, catalog, optimizePerUnit, extraBoards, jobExtraMaterials, boardWaste }) {
       // Purchasing totals are still board-optimized so nothing is lost — but the
       // detail is shown per unit, not as a big factory board list.
@@ -2533,9 +2567,9 @@
       const unitKey = u => u.label + (u.location ? " (" + u.location + ")" : "");
       const jobSharedByUnit = optimizePerUnit ? null : jobBoardGroupsByUnit(units, catalog, boardWaste, false);
       const perUnit = (units || [])
-        .filter(u => !isStormDoor(u))
-        .map(u => ({ u, groups: optimizePerUnit ? unitBoardGroups(u, catalog, boardWaste, false) : (jobSharedByUnit[unitKey(u)] || []), extras: (u.manualMaterials || []).filter(m => m.description) }))
-        .filter(x => x.groups.length || x.extras.length);
+        .filter(u => !isStormDoor(u) || u.notes)
+        .map(u => ({ u, groups: optimizePerUnit ? unitBoardGroups(u, catalog, boardWaste, false) : (jobSharedByUnit[unitKey(u)] || []), extras: unitExtras(u) }))
+        .filter(x => x.groups.length || x.extras.length || x.u.notes);
       const jobExtras = (jobExtraMaterials || []).filter(m => m.description);
 
       if (perUnit.length === 0 && (extraBoards || []).length === 0 && jobExtras.length === 0) return null;
@@ -2568,6 +2602,7 @@
                   <span style={{ fontSize: 14, fontWeight: 700, color: "#1a1a1a" }}>{u.label || "Unit"}{u.location ? <span style={{ fontWeight: 500, color: "#777" }}> — {u.location}</span> : null}</span>
                   <span style={{ fontSize: 12, color: "#777" }}>{u.unitType}{u.unitType === "Window" ? " • " + u.trimStyle : ""} · {toFraction(w)}"×{toFraction(h)}"{jd > 0 ? " · JD " + toFraction(jd) + '"' : ""} · {u.species}{u.finish ? " · " + u.finish : ""}</span>
                 </div>
+                {u.notes && <UnitNote text={u.notes} />}
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
                   <thead>
                     <tr style={{ background: "#F5F5F4" }}>
@@ -2996,6 +3031,19 @@
           });
         };
 
+        // A unit's own note, under its header on the summary and the detailed list
+        const unitNoteLines = u => { if (!u.notes) return []; pdf.setFont("Roboto", "bold"); pdf.setFontSize(10); return pdf.splitTextToSize("Note: " + u.notes, contentW - 6); };
+        const unitNoteH = u => { const n = unitNoteLines(u).length; return n ? n * 4.4 + 3 : 0; };
+        const drawUnitNote = (u) => {
+          const lines = unitNoteLines(u);
+          if (!lines.length) return;
+          pdf.setFillColor(...NOTE_ORANGE_BG);
+          pdf.rect(margin, y, contentW, unitNoteH(u), "F");
+          pdf.setTextColor(...TEXT_DARK);
+          lines.forEach((ln, i) => pdf.text(ln, margin + 3, y + 4.8 + i * 4.4));
+          y += unitNoteH(u);
+        };
+
         const renderBoardSummary = () => {
           const result = optimizeBoards(units, catalog, job.optimizePerUnit, offsets.boardWaste);
           const summary = { ...result.summary };
@@ -3005,9 +3053,9 @@
 
           const unitKey = u => u.label + (u.location ? " (" + u.location + ")" : "");
           const jobSharedByUnit = job.optimizePerUnit ? null : jobBoardGroupsByUnit(units, catalog, offsets.boardWaste, false);
-          const perUnit = (units || []).filter(u => !isStormDoor(u))
-            .map(u => ({ u, groups: job.optimizePerUnit ? unitBoardGroups(u, catalog, offsets.boardWaste, false) : (jobSharedByUnit[unitKey(u)] || []), extras: (u.manualMaterials || []).filter(m => m.description) }))
-            .filter(x => x.groups.length || x.extras.length);
+          const perUnit = (units || []).filter(u => !isStormDoor(u) || u.notes)
+            .map(u => ({ u, groups: job.optimizePerUnit ? unitBoardGroups(u, catalog, offsets.boardWaste, false) : (jobSharedByUnit[unitKey(u)] || []), extras: unitExtras(u) }))
+            .filter(x => x.groups.length || x.extras.length || x.u.notes);
           const jobExtras = (job.extraMaterials || []).filter(m => m.description);
           if (perUnit.length === 0 && (job.extraBoards || []).length === 0 && jobExtras.length === 0) return;
           const EXTRA_ORANGE = [230, 126, 34];
@@ -3122,8 +3170,10 @@
           };
 
           perUnit.forEach(({ u, groups, extras }) => {
-            if (y + 30 > bottomLimit) { pdf.addPage(); y = margin; }
+            if (y + 30 + unitNoteH(u) > bottomLimit) { pdf.addPage(); y = margin; }
             drawUnitHeader(u);
+            drawUnitNote(u);
+            if (!groups.length && !extras.length) { y += 4; return; }
             drawMatHeader();
             const rows = [
               ...groups.map(g => ({ cat: g.category, desc: g.description + (g.sharedWith && g.sharedWith.length ? "  (also used on " + g.sharedWith.join(", ") + ")" : ""), qty: String(g.quantity), extra: false, oversize: g.oversize })),
@@ -3196,12 +3246,12 @@
           units.forEach((unit) => {
             const excluded = isStormDoor(unit) || !isUnitComplete(unit);
             const mats = (excluded ? [] : calcMaterials(unit, catalog)).filter(m => !dFilter || dFilter[matFilterKey(m)]);
-            const manual = (!dFilter || dFilter.other) ? (unit.manualMaterials || []).filter(mm => mm.description) : [];
+            const manual = (!dFilter || dFilter.other) ? unitExtras(unit) : [];
             const bg = excluded ? [] : boardsFor(unit).filter(g => !dFilter || dFilter[groupFilterKey(g.category)]);
             if (!excluded && dFilter && !mats.length && !manual.length && !bg.length) return; // fully filtered out
             const hasJD = unit.trimStyle !== "Stops" && unit.jambDepthWhole;
 
-            ensure(32);
+            ensure(32 + unitNoteH(unit));
             pdf.setFillColor(...GREEN);
             pdf.rect(margin, y, contentW, 7.8, "F");
             pdf.setFont("Roboto", "bold"); pdf.setFontSize(10.5); pdf.setTextColor(255, 255, 255);
@@ -3223,6 +3273,7 @@
             ].filter(Boolean).join("     ");
             pdf.text(pdf.splitTextToSize(meta, contentW - 6)[0], margin + 3, y + 4.5);
             y += 6.6;
+            drawUnitNote(unit);
 
             drawCutsHeader();
 
@@ -3643,7 +3694,7 @@
           // per piece too, with the unit's stain — the same as an extra board —
           // so the prefinish crew knows what color they take.
           if (!filter || filter.other) {
-            units.filter(u => !isStormDoor(u)).forEach(u => (u.manualMaterials || []).filter(m => m.description).forEach(m => {
+            units.filter(u => !isStormDoor(u)).forEach(u => unitExtras(u).forEach(m => {
               for (let n = 0; n < (m.qty || 1); n++) {
                 labels.push({
                   job: jobName,
@@ -4052,7 +4103,7 @@
             // incomplete units would render garbage lengths from missing dims
             const excluded = isStormDoor(unit) || !isUnitComplete(unit);
             const mats = (excluded ? [] : calcMaterials(unit, catalog)).filter(m => detailFilter[matFilterKey(m)]);
-            const manualShown = detailFilter.other ? (unit.manualMaterials || []).filter(mm => mm.description) : [];
+            const manualShown = detailFilter.other ? unitExtras(unit) : [];
             const unitGroups = excluded ? [] : boardsFor(unit).filter(g => detailFilter[groupFilterKey(g.category)]);
             // A fully filtered-out unit adds nothing — drop it so a jambs-only
             // view reads as a clean jamb list, not a stack of empty unit headers.
@@ -4074,6 +4125,7 @@
                   <span><strong>Profile:</strong> {unit.trimStyle === "Stops" ? (unit.stopProfile || "1x4 Stop") : unit.casingProfile}</span>
                   <span><strong>Finish:</strong> {unit.finish}</span>
                 </div>
+                {unit.notes && <UnitNote text={unit.notes} />}
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
                   <thead>
                     <tr style={{ background: "#F0F0EF" }}>
@@ -4679,7 +4731,7 @@
       const duplicateUnit = (idx) => {
         // Deep copy — a shallow spread would share nested arrays (manualMaterials,
         // customTrimPieces) by reference between the original and the copy
-        const c = { ...structuredClone(units[idx]), id: Date.now() + Math.random(), label: `${units[idx].label} (copy)` };
+        const c = { ...structuredClone(units[idx]), id: Date.now() + Math.random(), label: `${units[idx].label} (copy)`, notes: "" };
         setUnits(p => [...p.slice(0, idx + 1), c, ...p.slice(idx + 1)]);
         setExpandedUnit(idx + 1);
         setSubmitted(false);
@@ -7672,6 +7724,13 @@
                                     <td style={{ textAlign: "center", padding: "7px 6px", fontWeight: 700, color: "#6DB344" }}>{g.quantity}</td>
                                   </tr>
                                 ))}
+                                {unitExtras(unit).map((m, j) => (
+                                  <tr key={"e" + j} style={{ borderTop: "1px solid #e4ede0", background: "#fff8ef" }}>
+                                    <td style={{ padding: "7px 10px", fontSize: 11, fontWeight: 700, color: "#e67e22", textTransform: "uppercase" }}>Extra</td>
+                                    <td style={{ padding: "7px 10px", fontWeight: 600 }}>{m.description}</td>
+                                    <td style={{ textAlign: "center", padding: "7px 6px", fontWeight: 700, color: "#6DB344" }}>{m.qty || 1}</td>
+                                  </tr>
+                                ))}
                               </tbody>
                             </table>
                           </div>
@@ -7683,7 +7742,7 @@
                         {job.customTrimMode && (
                           <div style={{ marginTop: 12, padding: 12, border: "1px dashed #e67e22", borderRadius: 8, background: "#fef9f4" }}>
                             <div style={{ fontSize: 12, fontWeight: 700, color: "#e67e22", marginBottom: 8 }}>Custom Trim Overrides</div>
-                            <div style={{ fontSize: 10, color: "#999", marginBottom: 8 }}>These replace the auto-calculated piece of the same name.</div>
+                            <div style={{ fontSize: 10, color: "#999", marginBottom: 8 }}>These replace the auto-calculated piece of the same name. All Jambs changes every jamb board at once. Other is added on top as extra material.</div>
                             {(unit.customTrimPieces || []).map((ctp, ci) => (
                               <div key={ci} style={{ padding: 8, marginBottom: 6, background: "#fff", borderRadius: 6, border: "1px solid #f0e0cc" }}>
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -7694,14 +7753,20 @@
                                   }} style={{ background: "none", border: "none", fontSize: 14, color: "#c0392b", cursor: "pointer" }}>✕</button>
                                 </div>
                                 {(() => {
-                                  const needsThickness = (ctp.piece || "Side Casing").includes("Jamb") || (ctp.piece || "").includes("Stool") || (ctp.piece || "").includes("Sill");
+                                  const needsThickness = isJambPiece(ctp.piece);
                                   return (
-                                <div style={{ display: "grid", gridTemplateColumns: needsThickness ? "1fr 1fr 1fr" : "1fr 1fr", gap: 6 }}>
+                                <div style={{ display: "grid", gridTemplateColumns: needsThickness ? "1fr 1fr 1fr" : ctp.piece === "Other" ? "1fr" : "1fr 1fr", gap: 6 }}>
                                   <div>
                                     <label style={{ ...lbl, fontSize: 10 }}>Piece</label>
                                     <select style={{ ...sel, fontSize: 12 }} value={ctp.piece || "Side Casing"} onChange={e => {
                                       const updated = [...(unit.customTrimPieces || [])];
-                                      updated[ci] = { ...ctp, piece: e.target.value };
+                                      const piece = e.target.value;
+                                      // Casing, jamb and Other each pick from a different list, so
+                                      // moving between them starts the material over
+                                      const kind = p => p === "Other" ? "other" : isJambPiece(p) ? "jamb" : "casing";
+                                      updated[ci] = kind(piece) === kind(ctp.piece || "Side Casing") ? { ...ctp, piece }
+                                        : kind(piece) === "other" ? { piece, profile: "", customProfile: true, qty: 1 }
+                                        : { piece, species: kind(piece) === "jamb" ? (unit.jambSpecies || unit.species) : unit.species, profile: kind(piece) === "jamb" ? "" : unit.casingProfile, qty: ctp.qty || 1 };
                                       updateUnit(idx, "customTrimPieces", updated);
                                     }}>
                                       <option>Side Casing</option>
@@ -7709,13 +7774,15 @@
                                       <option>Bottom Casing</option>
                                       <option>Top/Bottom Casing</option>
                                       <option>Apron</option>
+                                      <option value={ALL_JAMBS}>All Jambs</option>
                                       <option>Side Jamb Extension</option>
                                       <option>Head Jamb Extension</option>
                                       <option>Top/Bottom Jamb Extension</option>
                                       <option>Sill / Stool</option>
-                                      <option>Other</option>
+                                      <option value="Other">Other (extra material)</option>
                                     </select>
                                   </div>
+                                  {ctp.piece !== "Other" && (
                                   <div>
                                     <label style={{ ...lbl, fontSize: 10 }}>Species</label>
                                     <select style={{ ...sel, fontSize: 12 }} value={ctp.species || unit.species} onChange={e => {
@@ -7726,6 +7793,7 @@
                                       {SPECIES.map(s => <option key={s}>{s}</option>)}
                                     </select>
                                   </div>
+                                  )}
                                   {needsThickness && (
                                   <div>
                                     <label style={{ ...lbl, fontSize: 10 }}>Thickness</label>
@@ -7747,7 +7815,8 @@
                                 <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 6, marginTop: 6 }}>
                                   <div>
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                                      <label style={{ ...lbl, fontSize: 10 }}>Profile</label>
+                                      <label style={{ ...lbl, fontSize: 10 }}>{ctp.piece === "Other" ? "Material" : isJambPiece(ctp.piece) ? "Jamb Material" : "Profile"}</label>
+                                      {(ctp.piece !== "Other" || !ctp.customProfile) && (
                                       <label style={{ fontSize: 9, color: "#999", cursor: "pointer", display: "flex", alignItems: "center", gap: 3 }}>
                                         <input type="checkbox" checked={!!ctp.customProfile} onChange={() => {
                                           const updated = [...(unit.customTrimPieces || [])];
@@ -7755,13 +7824,23 @@
                                           updateUnit(idx, "customTrimPieces", updated);
                                         }} style={{ width: 11, height: 11 }} /> Custom
                                       </label>
+                                      )}
                                     </div>
                                     {ctp.customProfile
                                       ? <input style={{ ...inp, fontSize: 12 }} value={ctp.profile || ""} onChange={e => {
                                           const updated = [...(unit.customTrimPieces || [])];
                                           updated[ci] = { ...ctp, profile: e.target.value };
                                           updateUnit(idx, "customTrimPieces", updated);
-                                        }} placeholder="Type custom profile..." />
+                                        }} placeholder={ctp.piece === "Other" ? "Size, material and length..." : "Type custom profile..."} />
+                                      : isJambPiece(ctp.piece)
+                                      ? <select style={{ ...sel, fontSize: 12 }} value={findJambStock(ctp.profile, catalog) ? findJambStock(ctp.profile, catalog).label : ""} onChange={e => {
+                                          const updated = [...(unit.customTrimPieces || [])];
+                                          updated[ci] = { ...ctp, profile: e.target.value };
+                                          updateUnit(idx, "customTrimPieces", updated);
+                                        }}>
+                                          <option value="">Auto (same size)</option>
+                                          <JambStockOptions catalog={catalog} allowTraditional />
+                                        </select>
                                       : <select style={{ ...sel, fontSize: 12 }} value={ctp.profile || unit.casingProfile} onChange={e => {
                                           const updated = [...(unit.customTrimPieces || [])];
                                           updated[ci] = { ...ctp, profile: e.target.value };
@@ -7780,6 +7859,7 @@
                                         </select>
                                     }
                                   </div>
+                                  {ctp.piece !== ALL_JAMBS && (
                                   <div>
                                     <label style={{ ...lbl, fontSize: 10 }}>Qty</label>
                                     <QtyStepper value={ctp.qty || 1} onChange={v => {
@@ -7788,8 +7868,9 @@
                                       updateUnit(idx, "customTrimPieces", updated);
                                     }} />
                                   </div>
+                                  )}
                                 </div>
-                                {(() => {
+                                {(ctp.piece !== "Other" || (ctp.stockLengths || []).length > 0) && (() => {
                                   const stockOpts = [...new Set([96, 120, 144, ...getCatalogExtraLengths(catalog)])].sort((a, b) => a - b);
                                   const sel = ctp.stockLengths || [];
                                   return (
@@ -7890,6 +7971,13 @@
                               background: "#6DB344", fontSize: 12, fontWeight: 700, color: "#fff", cursor: "pointer"
                             }}>+ Add</button>
                           </div>
+                        </div>
+
+                        {/* Notes for this unit — print under it on the list */}
+                        <div style={{ marginTop: 12 }}>
+                          <label style={lbl}>Notes</label>
+                          <textarea style={{ ...inp, minHeight: 54, resize: "vertical", fontFamily: "inherit", fontSize: 13 }} value={unit.notes || ""}
+                            onChange={e => updateUnit(idx, "notes", e.target.value)} placeholder={"Anything the shop or installer should know about this " + (unit.unitType === "Window" ? "window" : "door") + "..."} />
                         </div>
 
                         {/* Actions */}
@@ -8173,7 +8261,7 @@
               {(job.extraMaterials || []).map((item, idx) => {
                 // When units carry the same material, their summed qty drives the
                 // report — show that instead of a stepper whose edits would be ignored
-                const unitQty = units.reduce((sum, u) => sum + (u.manualMaterials || [])
+                const unitQty = units.reduce((sum, u) => sum + unitExtras(u)
                   .filter(mm => mm.description === item.description)
                   .reduce((s, mm) => s + (mm.qty || 1), 0), 0);
                 return (

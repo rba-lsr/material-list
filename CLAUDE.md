@@ -31,6 +31,14 @@ PDFs, and the Truck Report. Used daily by the field and the warehouse.
   (doors vary up to 3/4"; Matt 2026-11-19). Custom shop-built mulls are rare
   and corrected by hand. The review screen has a checkbox to keep them
   separate. Anything else stays as separate units.
+- Custom Trim Overrides per unit (Matt 2026-12-30): "All Jambs" changes the
+  board on every jamb piece at once (not the stool; counts and cut lengths
+  stay), and an override for one jamb piece wins over it. "Other" is just
+  extra material, never casing: typed text + qty, read through `unitExtras`
+  together with the unit's typed extras, so it is not cut from boards, not in
+  the board footage sent to the joblist, and not in the MTTM file. Each unit
+  has `notes`, printed under its header on the summary and the detailed list;
+  Duplicate does not copy them.
 - Outside precutter (started 2026-12-08, not final): a vendor may cut our
   jambs and trim to length. Job options has "Who precuts the trim?": MTTM (all
   jambs + trim) / MTTM, part of it (tick Jambs, Casing, Aprons, Stops) / Us.
